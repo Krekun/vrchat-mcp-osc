@@ -1,45 +1,151 @@
 # VRChat MCP OSC
 
-**VRChat MCP OSC** provides a bridge between AI assistants and VRChat using the Model Context Protocol (MCP), enabling AI-driven avatar control and interactions in virtual reality environments.  
-
-
-## Overview
-
-By leveraging OSC (Open Sound Control) to communicate with VRChat, **VRChat MCP OSC** allows AI assistants such as Claude to:
-- Control avatar parameters and expressions
-- Send messages in VRChat
-- Respond to various VR events  
-And more—all through the high-level API provided by the Model Context Protocol.
-
+`vrchat-mcp-osc`  is a Model Context Protocol (MCP) server that bridges AI assistants (Claude Desktop, Claude Code, Codex, Google Antigravity, etc.) with a running VRChat client over OSC/UDP and OSCQuery. It runs as a single Node.js process with zero VRChat account credentials required and exposes **17 standard tools**, **1 opt-in raw OSC tool**, **5 JSON resources**, and **2 resource templates**.
 
 ## Key Features
 
-- **Avatar Control**: Manipulate avatar parameters and expressions
-- **Movement Control**: Direct avatar movement and orientation
-- **Communication**: Send messages through VRChat's chatbox
-- **Menu Access**: Toggle VRChat menu and interface elements
-- **Avatar Information**: Query avatar properties and parameters
-- **Seamless VRChat Integration**: Automatic detection of avatar configurations
+- **Avatar Control**: Inspect current avatar info, list parameters with live types/values/writability, set single or multiple parameters (Bool/Int/Float), trigger emotes, and switch avatars.
+- **Movement & Input**: Move (`forward`/`backward`/`left`/`right`), look (`left`/`right`), set analog input axes, tap/hold controller buttons (`Jump`, `Voice`, `QuickMenuToggleLeft`, etc.), or stop all active inputs immediately.
+- **Chatbox**: Send messages or populate drafts with 144-character / 9-line validation, notification sound toggle, typing indicator, and leaky-bucket rate limiting.
+- **User Camera & Camera Dolly**: Control camera mode, pose, capture/delayed capture, toggles (`GreenScreen`, `LookAtMe`, `Flying`, etc.), sliders (`Zoom`, `Aperture`, `Exposure`, etc.), and Dolly playback/import/export.
+- **OSC Trackers**: Send position and rotation data to VRChat trackers (`1`–`8` and `head`).
+- **Automatic Discovery & Live State**: Uses OSCQuery (mDNS + HTTP) to discover VRChat automatically and read live parameter metadata and `/avatar/name` without waiting for an avatar switch.
+- **Privacy-First Single Process**: single-profile local config loading, and redacted `stderr` logging.
 
-## System Requirements
+---
 
-- Node.js 18 or higher
-- VRChat with OSC enabled
-- Claude Desktop (with MCP support)
+## What's New in v2.0 (Upgrading from v0.1)
 
-## Using with Claude Desktop
+v2.0.0 is a ground-up rewrite designed for reliability, privacy, and modern MCP clients:
 
-### Clone and npm link
+- **Single-Process Architecture (No WebSocket Relay)**: Removed the separate `relay-server` child process and WebSocket bridge (`--websocket-host`, `--websocket-port`, `--no-relay` are gone). This eliminates orphan background processes, port `8765` conflicts, and reconnect failures.
+- **Modern MCP SDK v2 (`@modelcontextprotocol/server`)**: Supports both **stdio** (local) and **Streamable HTTP** (`/mcp` with Bearer token, `Origin`, and `Host` checks), plus structured JSON output (`structuredContent`), tool annotations, progress/cancellation, and MCP resources/templates.
+- **OSCQuery Support & Latest VRChat OSC**: Automatically discovers VRChat via mDNS/HTTP, reads `/avatar/name` and slash-containing parameters (e.g. `FT/v2/EyeLeft`), sends explicit OSC type tags (`i`/`f`/`T`/`F`/`s`/`b`), and adds User Camera, Camera Dolly, OSC Trackers, input axes, and `/chatbox/typing`.
+- **Bug Fixes**: Fixed `MoveLeft` casing (previously broken), fixed `look_avatar` duration scaling, added duration caps and guaranteed input release on abort/shutdown, and added proper `isError: true` tool error reporting.
+- **Privacy & Leak Fixes**:
+  - Removed the automatic `"OSC client connected"` chatbox message on startup.
+  - Reads local avatar JSON from **at most one `usr_*` profile** at a time (never merges other accounts).
+  - Logs go to `stderr` only by default (with chatbox text, Bearer tokens, and argument payloads redacted); file logging with 5 MiB rotation is opt-in via `--log-file`.
+- **Packaging & Pure MIT License**: Consolidated into a single publishable npm package (`npx -y vrchat-mcp-osc`) requiring Node.js 22+, under a clean **MIT License**.
 
-```bash
-git clone https://github.com/Krekun/vrchat-mcp-osc
-cd vrchat-mcp-osc
-npm link
+### v0.1 → v2.0 Migration Cheat Sheet
+
+| v0.1 Name / Flag | v2.0 Replacement | Notes |
+| --- | --- | --- |
+| `get_avatar_name` | `get_current_avatar` | Also returns `id`, `source`, and `parameterCount` |
+| `get_avatar_parameters` | `list_avatar_parameters` | Supports `search`, `writableOnly`, `limit`, `offset`, and typed values |
+| `set_avatar_parameter` | `set_avatar_parameters` | Supports single or batch updates (`parameters: [{ name, value }]`) + echo confirmation |
+| `set_emote_parameter` | `set_avatar_emote` | Accepts integer `emote` (`0`–`8`) |
+| `get_avatar_list` | `list_local_avatars` | Scoped to the single active `usr_*` profile |
+| `set_avatar` | `change_avatar` | Sends `/avatar/change` and waits for confirmation |
+| `look_direction` | `look_avatar` | Fixed duration timing (`0.05`–`10` seconds) |
+| `jump`, `menu`, `voice` | `trigger_input_button` | Unified button controller (`Jump`, `QuickMenuToggleLeft`, `Voice`, etc.) |
+| `send_message` | `send_chatbox_message` | Adds `notification`, `truncate`, 144-char / 9-line validation, and rate limit |
+| `--osc-send-ip` / `--osc-receive-ip` | `--osc-send-host` / `--osc-receive-host` | Renamed for clarity |
+| `--websocket-port`, `--websocket-host`, `--no-relay` | *(removed)* | Use `--transport http` for shared/remote MCP access |
+
+---
+
+## Requirements & Setup
+
+### Requirements
+
+- **Node.js 22 or newer**
+- **VRChat** with OSC enabled
+- An **MCP client** (Claude Desktop, Claude Code, Codex, Google Antigravity, etc.)
+
+### Step 1: Enable OSC in VRChat
+
+1. Launch **VRChat**.
+2. Open the **Action Menu** (Radial Menu — hold `R` on desktop or the menu button in VR).
+3. Go to **Options** → **OSC** → toggle **Enabled** on.
+4. *(Optional)* Toggle **OSC Debug** in the same menu to inspect incoming/outgoing OSC messages inside VRChat.
+
+### Step 2: Connect Your MCP Client (Quick Start)
+
+For a client running on the same machine as VRChat, let the MCP client launch `vrchat-mcp-osc` over `stdio`:
+
+```sh
+npx -y vrchat-mcp-osc
 ```
 
-### Configure Claude Desktop
+To verify the CLI version from a terminal, run `npx -y vrchat-mcp-osc --version`.
 
-Configure Claude Desktop by editing the `claude_desktop_config.json` file:
+#### Claude Desktop and Google Antigravity
+
+Add `vrchat-mcp-osc` under `mcpServers` in Claude Desktop's `claude_desktop_config.json` :
+
+```json
+{
+  "mcpServers": {
+    "vrchat-mcp-osc": {
+      "command": "npx",
+      "args": ["-y", "vrchat-mcp-osc"]
+    }
+  }
+}
+```
+
+> **Windows note**: Some stdio MCP clients require an explicit executable rather than a `.cmd` shim. If `npx` fails to spawn on Windows, set `"command": "cmd.exe"` and `"args": ["/c", "npx", "-y", "vrchat-mcp-osc"]`.
+
+#### Claude Code
+
+```sh
+claude mcp add --transport stdio vrchat-mcp-osc -- npx -y vrchat-mcp-osc
+```
+
+See [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp).
+
+#### Codex
+
+```sh
+codex mcp add vrchat-mcp-osc -- npx -y vrchat-mcp-osc
+```
+
+See [Codex MCP configuration](https://developers.openai.com/codex/mcp).
+
+#### Running from a Local Checkout
+
+If you cloned this repository locally instead of using `npx`:
+
+```sh
+pnpm install
+pnpm run build
+```
+
+Then configure your MCP client to run `node` with the absolute path to `dist/cli.js`:
+
+```json
+{
+  "mcpServers": {
+    "vrchat-mcp-osc": {
+      "command": "node",
+      "args": ["C:/path/to/vrchat-mcp-osc/dist/cli.js"]
+    }
+  }
+}
+```
+
+---
+
+## OSC Port Configuration
+
+VRChat uses two UDP ports for OSC by default:
+
+- **Incoming to VRChat (default `9000`)**: VRChat listens here for commands. In `vrchat-mcp-osc`, this is `--osc-send-host` / `--osc-send-port`.
+- **Outgoing from VRChat (default `9001`)**: VRChat sends `/avatar/change` and parameter updates here. In `vrchat-mcp-osc`, this is `--osc-receive-host` / `--osc-receive-port`.
+
+### Automatic Mode (OSCQuery — Default)
+
+With OSCQuery enabled (the default), you normally **do not need to configure ports manually**:
+
+1. `vrchat-mcp-osc` browses mDNS (`_oscjson._tcp`) for `VRChat-Client-*` and automatically picks up VRChat's incoming OSC port (`OSC_PORT`) and current avatar tree.
+2. It binds UDP port `9001` to receive VRChat updates. Because VRChat sometimes keeps sending output to `9001` even after OSCQuery discovery, binding `9001` ensures updates and write confirmations arrive reliably.
+3. If port `9001` is already used by another app (such as VRCFaceTracking, VRCOSC, or a second MCP client), `vrchat-mcp-osc` automatically falls back to an OS-assigned ephemeral UDP port so startup does not fail. (Sending to VRChat still works; only incoming updates on `9001` may go to whichever process holds `9001`.)
+
+### Custom / Static OSC Ports (Manual Mode)
+
+If you use VRChat's `--osc=inPort:senderIP:outPort` launch option (for example `--osc=9000:127.0.0.1:9001` or custom ports like `9010:127.0.0.1:9011`), or if mDNS/OSCQuery is blocked on your network, pass custom ports and optionally `--no-oscquery`:
 
 ```json
 {
@@ -47,135 +153,152 @@ Configure Claude Desktop by editing the `claude_desktop_config.json` file:
     "vrchat-mcp-osc": {
       "command": "npx",
       "args": [
-        "vrchat-mcp-osc"
-      ]
-    }
-  }
-}
-```
-
-### Command Line Options
-
-The server supports various command-line arguments for customization:
-
-```bash
-# Claude Desktop configuration
-{
-  "mcpServers": {
-    "vrchat-mcp-osc": {
-      "command": "npx",
-      "args": [
+        "-y",
         "vrchat-mcp-osc",
-        "--websocket-port", "8765",
-        "--websocket-host", "localhost",
+        "--osc-send-host", "127.0.0.1",
         "--osc-send-port", "9000",
-        "--osc-send-ip", "127.0.0.1",
+        "--osc-receive-host", "127.0.0.1",
         "--osc-receive-port", "9001",
-        "--osc-receive-ip", "127.0.0.1",
-        "--debug"             
+        "--no-oscquery",
+        "--debug"
       ]
     }
   }
 }
 ```
 
-### Available Options
+> Note: When `--osc-receive-port` is explicitly set (or `--no-oscquery` is used), failing to bind that port stops startup instead of falling back to an ephemeral port.
 
-| Option | Description | Default | Notes |
-|--------|-------------|---------|-------|
-| `--websocket-port <port>` | WebSocket port | 8765 | For WebSocket communication |
-| `--websocket-host <host>` | WebSocket host | localhost | For WebSocket communication |
-| `--osc-send-port <port>` | OSC send port | 9000 | Port for sending to VRChat |
-| `--osc-send-ip <ip>` | OSC send IP | 127.0.0.1 | Address for sending to VRChat |
-| `--osc-receive-port <port>` | OSC receive port | 9001 | Port for receiving from VRChat |
-| `--osc-receive-ip <ip>` | OSC receive IP | 127.0.0.1 | Address for receiving from VRChat |
-| `--debug` | Enable debug logging | false | Output detailed logs |
-| `--no-relay` | Disable relay server | false | When not using relay server |
+---
 
-## Available MCP Tools
+## Streamable HTTP (Shared / Remote Clients)
 
-VRChat MCP OSC exposes the following MCP tools to AI assistants:
+Start one server process and point the MCP client at `http://127.0.0.1:3333/mcp` using its Streamable HTTP transport:
 
-| Tool Name | Description |
-|-----------|-------------|
-| `get_avatar_name` | Retrieves the current avatar's name |
-| `get_avatar_parameters` | Lists available avatar parameters |
-| `set_avatar_parameter` | Sets a specific avatar parameter |
-| `set_emote_parameter` | Triggers avatar emotes |
-| `move_avatar` | Moves the avatar in a specific direction |
-| `look_direction` | Controls avatar's view direction |
-| `jump` | Makes the avatar jump |
-| `menu` | Toggles the VRChat menu |
-| `voice` | Toggles voice features |
-| `send_message` | Sends a message to the VRChat chatbox |
+```sh
+npx -y vrchat-mcp-osc --transport http
+claude mcp add --transport http vrchat-mcp-osc http://127.0.0.1:3333/mcp
+```
 
+`POST`, `GET`, and `DELETE` on `/mcp` support MCP requests, streams, and session termination. `GET /health` returns `{"status":"ok"}` and reports HTTP process availability.
+
+When `VRCHAT_MCP_HTTP_TOKEN` or `--http-token` is set, both routes require `Authorization: Bearer <token>`. A non-loopback bind requires a token. The listener serves plain HTTP, so use TLS termination for traffic crossing an untrusted network. Requests carrying `Origin` must match a loopback HTTP(S) origin on a loopback bind or an exact origin in `--allowed-origins`. Loopback listeners also check the `Host` header.
+
+---
+
+## CLI Options
+
+CLI values take precedence over environment variables. Set port `0` for an OS-assigned listen port. OSC send and receive settings refer to the destination in VRChat and the server's own UDP listener, respectively. OSCQuery can discover and replace the configured send destination.
+
+| Option | Environment variable | Default and behavior |
+| --- | --- | --- |
+| `--transport <stdio\|http>` | `VRCHAT_MCP_TRANSPORT` | `stdio` |
+| `--http-host <host>` | `VRCHAT_MCP_HTTP_HOST` | `127.0.0.1` |
+| `--http-port <port>` | `VRCHAT_MCP_HTTP_PORT` | `3333` |
+| `--http-token <token>` | `VRCHAT_MCP_HTTP_TOKEN` | Unset. Required for non-loopback HTTP binds. |
+| `--allowed-origins <csv>` | `VRCHAT_MCP_ALLOWED_ORIGINS` | No additional allowed origins. Use comma-separated HTTP(S) origins. |
+| `--osc-send-host <host>` | `VRCHAT_MCP_OSC_SEND_HOST` | `127.0.0.1` |
+| `--osc-send-port <port>` | `VRCHAT_MCP_OSC_SEND_PORT` | `9000` |
+| `--osc-receive-host <host>` | `VRCHAT_MCP_OSC_RECEIVE_HOST` | `127.0.0.1` |
+| `--osc-receive-port <port>` | `VRCHAT_MCP_OSC_RECEIVE_PORT` | `9001`. With OSCQuery enabled and no explicit value, an OS-assigned port is used if `9001` is unavailable. |
+| `--no-oscquery` | `VRCHAT_MCP_NO_OSCQUERY` | `false`. Disable OSCQuery HTTP and mDNS discovery. |
+| `--oscquery-http-port <port>` | `VRCHAT_MCP_OSCQUERY_HTTP_PORT` | `0`. Separate from the MCP HTTP port. |
+| `--vrc-user-id <usr_…>` | `VRCHAT_MCP_VRC_USER_ID` | Auto-select one local profile. Specify a user ID to pin the profile. |
+| `--no-local-config` | `VRCHAT_MCP_NO_LOCAL_CONFIG` | `false`. Skip reading local avatar configuration. |
+| `--osc-config-dir <path>` | `VRCHAT_MCP_OSC_CONFIG_DIR` | Search the Windows and Steam Proton OSC paths under the home directory. |
+| `--allow-raw-osc` | `VRCHAT_MCP_ALLOW_RAW_OSC` | `false`. Register `send_osc_message`. |
+| `--raw-osc-prefixes <csv>` | `VRCHAT_MCP_RAW_OSC_PREFIXES` | `/avatar/parameters/`, `/input/`, `/chatbox/`, `/usercamera/`, `/dolly/`, `/tracking/`. |
+| `--chatbox-draft-by-default` | `VRCHAT_MCP_CHATBOX_DRAFT_BY_DEFAULT` | `false`. Place chat in the draft field by default when enabled. |
+| `--log-level <error\|warn\|info\|debug>` | `VRCHAT_MCP_LOG_LEVEL`, then `LOG_LEVEL` | `info`. |
+| `--debug` | | Force `debug` log level. |
+| `--log-file <path>` | `VRCHAT_MCP_LOG_FILE` | Unset. Also append logs to this file when set. |
+| `-h`, `--help` | | Print usage and exit. |
+| `-v`, `--version` | | Print the server version and exit. |
+
+---
+
+## MCP Tools
+
+Successful calls return both text and structured JSON. For avatar writes, `sent` indicates UDP send completion. With `confirmTimeoutMs` set, a matching echo yields `confirmed` and no match by the deadline yields `unconfirmed`. An avatar change requires a matching `/avatar/change` event and reports a tool error on timeout.
+
+| Tool | Purpose and main arguments |
+| --- | --- |
+| `get_connection_status` | OSC endpoints, OSCQuery discovery, active profile, and timestamp of the latest incoming OSC message. |
+| `get_current_avatar` | Current avatar ID, name, source, and parameter count. |
+| `list_avatar_parameters` | Filter and page current parameters with `search`, `writableOnly`, `limit`, and `offset`. |
+| `set_avatar_parameters` | Set Bool, Int, or Float values using `parameters: [{name, value}]` and optional `confirmTimeoutMs`. |
+| `set_avatar_emote` | Write `VRCEmote` with an integer `emote` from 0 to 8. |
+| `list_local_avatars` | List the selected profile's local avatars with optional `search` and `limit`. |
+| `change_avatar` | Request `avatarId` and await confirmation for up to `timeoutMs` (default 5,000). |
+| `move_avatar` | Hold `direction` (forward, backward, left, right) for `duration` (0.05–10 seconds). |
+| `look_avatar` | Hold `direction` (left or right) for `duration` (0.05–10 seconds). |
+| `set_input_axis` | Set an `axis`, such as `Vertical` or `LookHorizontal`, to a `value` from −1 to 1. |
+| `trigger_input_button` | Tap, press, or release a `button`, such as `Jump`, `Voice`, or `QuickMenuToggleLeft`. Taps use `durationMs` (50–1,000, default 100). |
+| `stop_all_inputs` | Release tracked buttons and reset tracked axes to zero. |
+| `send_chatbox_message` | Send or draft a `message` with `send_immediately`, `notification`, and optional `truncate`. The limit is 144 Unicode code points and 9 lines. |
+| `set_chatbox_typing` | Show or hide the typing indicator with `typing`. |
+| `control_user_camera` | Set `mode`, `pose`, `toggles`, or `sliders`, or request a capture or close `action`. |
+| `control_camera_dolly` | `play`, `stop`, `play_delayed`, `import`, `export`, or `export_local` via `action`. Supply `delaySeconds` for delayed play and `filePath` for import. VRChat resolves file paths. |
+| `set_osc_tracker` | Set `position` in meters and/or `rotation` in degrees for `target` 1–8 or `head`. |
+
+With `--allow-raw-osc`, `send_osc_message` sends an `address` and typed `args`. The address must start with an allowed prefix. Argument tags are `i` (int32), `f` (float32), `s` (string), `b` (base64 blob), and `T`/`F` (booleans).
+
+---
+
+## MCP Resources
+
+| URI or template | Content |
+| --- | --- |
+| `vrchat://status` | OSC connection and active profile status |
+| `vrchat://avatar/current` | Current avatar identity and source |
+| `vrchat://avatar/parameters` | Current avatar parameters |
+| `vrchat://camera/state` | Latest observed camera and dolly values |
+| `vrchat://osc/recent` | Up to 200 incoming OSC messages, with chatbox values redacted |
+| `vrchat://avatar/parameters/{name}` | One parameter. Encode slashes in the name, for example `FT%2Fv2%2FEyeLeft`. |
+| `vrchat://avatars/{avatarId}` | Local avatar configuration from the selected profile |
+
+---
+
+## Local Profile and Privacy
+
+- Startup sends zero chatbox messages. Chatbox sends and drafts share a five-message burst allowance that refills at one slot per second.
+- Local JSON is loaded from exactly one `usr_*` profile at a time. If the current avatar has a matching JSON file in exactly one profile, that profile is used. Otherwise the server selects the profile with the most recently modified avatar file, with directory time as a fallback. `--vrc-user-id` pins a profile and `--no-local-config` disables the lookup.
+- Structured logs go to `stderr`. An explicit `--log-file` also writes a rotating file (5 MiB limit). Logs redact chat text, Bearer tokens, and argument payloads. The `stdio` server reserves `stdout` for MCP frames.
+
+---
 
 ## Troubleshooting
 
-### Common Issues
+1. **VRChat does not respond to commands**
+   - Verify OSC is turned on in VRChat (`Action Menu → Options → OSC → Enabled`).
+   - Run `get_connection_status` to check `oscqueryConnected`, `vrcOscPort`, and `listenPort`.
+   - Check VRChat's **OSC Debug** screen in the Action Menu to see if packets arrive.
+   - If using custom VRChat launch flags (`--osc=...`), pass matching `--osc-send-port` / `--osc-receive-port` flags (and `--no-oscquery` if needed).
+2. **Avatar parameters or confirmations are missing while another OSC app is running**
+   - Another app (such as VRCFaceTracking or VRCOSC) may already hold UDP port `9001`. `vrchat-mcp-osc` automatically falls back to an OS-assigned port so it can still send commands, and reads OSCQuery snapshots for avatar state.
+3. **MCP server fails to start on Windows**
+   - Ensure **Node.js 22+** is installed (`node -v`).
+   - If `npx` fails inside a GUI client on Windows, use `"command": "cmd.exe"` and `"args": ["/c", "npx", "-y", "vrchat-mcp-osc"]`.
+   - Add `--debug` (or `--log-file <path>`) and check `stderr` logs.
 
-1. **VRChat not responding to commands**
-   - Ensure OSC is enabled in VRChat settings
-   - Check that the OSC ports match between VRChat and MCP configuration
-   - Restart VRChat and Claude Desktop
 
-2. **MCP server not starting**
-   - Ensure Node.js 18+ is installed
-   - Check command line arguments for errors
-   - Try running with `--debug` flag for more detailed logs
-   - Use `npx vrchat-mcp-osc -- --debug` if direct arguments don't work
-
-3. **NPX execution issues**
-   - If arguments aren't being recognized, try using the double dash format: `npx vrchat-mcp-osc -- --debug`
-   - On Windows, try running in a command prompt with administrator privileges
-   - If you're having trouble with global installation, try the local npm link approach
-
-## Project Structure
-
-```
-vrchat-mcp-osc/
-├── packages/
-│   ├── mcp-server/    # MCP server implementation (main entry point)
-│   ├── relay-server/  # WebSocket to OSC relay
-│   ├── types/         # Shared TypeScript interfaces
-│   └── utils/         # Common utilities
-└── pnpm-workspace.yaml  # Workspace configuration
-```
+---
 
 ## Development
 
-### Build From Source
+With dependencies installed (`pnpm install`), run the build before the tests so the smoke tests can start the bundled CLI:
 
-```bash
-# Clone the repository
-git clone https://github.com/Krekun/vrchat-mcp-osc
-cd vrchat-mcp-osc
-
-# Install dependencies
-pnpm install
-
-# Build all packages
-pnpm -r build
-
-# Development mode
-pnpm -r dev
+```sh
+pnpm run lint
+pnpm run typecheck
+pnpm run build
+pnpm run test
 ```
 
+See [Architecture](doc/architecture.md) for discovery, state, and transport details.
+
+---
+
 ## License
-VRChat MCP OSC is dual-licensed as follows:
 
-For Non-Commercial Use:
-You may use, modify, and redistribute the software under the terms of the MIT License.
-(See the MIT License file for details.)
-
-For Commercial Use:
-Commercial use of this software requires a separate commercial license.
-
-
-By using this software under the MIT License for non-commercial purposes, you agree to the terms of that license. Commercial users must obtain a commercial license as described above.
-
-## Acknowledgments
-
-- VRChat team for the OSC integration
-- Model Context Protocol for the standardized AI interface
-- Anthropic for Claude's MCP implementation
+This project is released under the [MIT License](LICENSE). Copyright © 2025–2026 Krekun and vrchat-mcp-osc contributors.
