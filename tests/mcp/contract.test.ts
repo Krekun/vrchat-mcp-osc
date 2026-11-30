@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { panelUri } from '../../src/mcp/app.js';
 import { connectInMemory, createRuntime } from '../helpers/fixtures.js';
 
 const standardTools = [
@@ -7,17 +8,23 @@ const standardTools = [
   'set_avatar_emote', 'set_avatar_parameters', 'set_chatbox_typing', 'set_input_axis', 'set_osc_tracker',
   'stop_all_inputs', 'trigger_input_button',
 ];
-const readOnlyTools = ['get_connection_status', 'get_current_avatar', 'list_avatar_parameters', 'list_local_avatars'];
+const appTools = ['open_vrchat_panel', 'ui_get_panel_state'];
+const readOnlyTools = ['get_connection_status', 'get_current_avatar', 'list_avatar_parameters', 'list_local_avatars', ...appTools];
 const idempotentTools = ['set_avatar_emote', 'set_avatar_parameters', 'set_chatbox_typing', 'set_input_axis', 'stop_all_inputs'];
 const openWorldTools = ['send_chatbox_message', 'set_chatbox_typing', 'send_osc_message'];
 
 describe('MCP tool contract', () => {
-  it.each([false, true])('lists all schemas and annotations with raw OSC enabled=%s', async allowRaw => {
-    const client = await connectInMemory(createRuntime('--no-local-config', ...(allowRaw ? ['--allow-raw-osc'] : [])));
+  it.each([[true, false], [true, true], [false, false], [false, true]])('lists the contract with App=%s and raw OSC=%s', async (appEnabled, allowRaw) => {
+    const client = await connectInMemory(createRuntime('--no-local-config',
+      ...(appEnabled ? [] : ['--no-mcp-app']), ...(allowRaw ? ['--allow-raw-osc'] : [])));
     const { tools } = await client.listTools();
-    expect(tools.map(tool => tool.name).sort()).toEqual(
-      (allowRaw ? [...standardTools, 'send_osc_message'] : [...standardTools]).sort(),
-    );
+    expect(tools.map(tool => tool.name).sort()).toEqual([
+      ...standardTools, ...(appEnabled ? appTools : []), ...(allowRaw ? ['send_osc_message'] : []),
+    ].sort());
+    const { resources } = await client.listResources();
+    expect(resources).toHaveLength(appEnabled ? 6 : 5);
+    expect(resources.some(resource => resource.uri === panelUri)).toBe(appEnabled);
+    expect((await client.listResourceTemplates()).resourceTemplates).toHaveLength(2);
     for (const tool of tools) {
       expect(tool.title).toBeTruthy();
       expect(tool.description).toBeTruthy();
@@ -28,6 +35,18 @@ describe('MCP tool contract', () => {
         destructiveHint: false,
         idempotentHint: idempotentTools.includes(tool.name),
         openWorldHint: openWorldTools.includes(tool.name),
+      });
+    }
+    expect(tools.find(tool => tool.name === 'set_avatar_parameters')?.inputSchema.properties?.expectedAvatarGeneration)
+      .toMatchObject({ type: 'integer', minimum: 0 });
+    if (appEnabled) {
+      expect(tools.find(tool => tool.name === 'open_vrchat_panel')).toMatchObject({
+        _meta: { ui: { resourceUri: panelUri } },
+        inputSchema: { properties: { tab: { enum: ['avatar', 'camera', 'chatbox', 'status'] } } },
+      });
+      expect(tools.find(tool => tool.name === 'ui_get_panel_state')).toMatchObject({
+        _meta: { ui: { visibility: ['app'] } },
+        inputSchema: { properties: { search: { maxLength: 120 }, limit: { minimum: 1, maximum: 100 }, offset: { minimum: 0 } } },
       });
     }
   });

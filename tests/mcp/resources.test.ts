@@ -8,7 +8,7 @@ it('lists and reads five JSON resources and two templates with resource-not-foun
     name: 'FT/v2/EyeLeft', input: { address: '/avatar/parameters/FT/v2/EyeLeft', type: 'Float' },
   };
   await writeAvatar(root, 'usr_current', 'avtr_current', 'Local avatar', { parameters: [parameter] });
-  const runtime = createRuntime('--osc-config-dir', root);
+  const runtime = createRuntime('--no-mcp-app', '--osc-config-dir', root);
   const { state } = runtime;
   state.receive({ address: '/avatar/change', args: [{ type: 's', value: 'avtr_current' }] });
   await state.refreshAvatar();

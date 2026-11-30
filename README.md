@@ -1,9 +1,10 @@
 # VRChat MCP OSC
 
-`vrchat-mcp-osc`  is a Model Context Protocol (MCP) server that bridges AI assistants (Claude Desktop, Claude Code, Codex, Google Antigravity, etc.) with a running VRChat client over OSC/UDP and OSCQuery. It runs as a single Node.js process with zero VRChat account credentials required and exposes **17 standard tools**, **1 opt-in raw OSC tool**, **5 JSON resources**, and **2 resource templates**.
+`vrchat-mcp-osc` is a Model Context Protocol (MCP) server that bridges AI assistants (Claude Desktop, Claude Code, Codex, Google Antigravity, etc.) with a running VRChat client over OSC/UDP and OSCQuery. It runs as a single Node.js process and requires zero VRChat account credentials. It exposes **17 standard tools**, **1 opt-in raw OSC tool**, **5 JSON resources**, and **2 resource templates**. The bundled MCP App adds two tools and one HTML resource by default.
 
 ## Key Features
 
+- **MCP App** with avatar, camera, chatbox, and OSC controls in supporting hosts. Run `open_vrchat_panel` to open it.
 - **Avatar Control**: Inspect current avatar info, list parameters with live types/values/writability, set single or multiple parameters (Bool/Int/Float), trigger emotes, and switch avatars.
 - **Movement & Input**: Move (`forward`/`backward`/`left`/`right`), look (`left`/`right`), set analog input axes, tap/hold controller buttons (`Jump`, `Voice`, `QuickMenuToggleLeft`, etc.), or stop all active inputs immediately.
 - **Chatbox**: Send messages or populate drafts with 144-character / 9-line validation, notification sound toggle, typing indicator, and leaky-bucket rate limiting.
@@ -128,6 +129,19 @@ Then configure your MCP client to run `node` with the absolute path to `dist/cli
 
 ---
 
+## Interactive Control Panel
+
+Call `open_vrchat_panel` in an MCP Apps host to open the panel inline. Pass `tab` as `avatar`, `camera`, `chatbox`, or `status` to choose the opening view. The tool also returns a text summary for clients that display tool results as text. Fullscreen is available when the host advertises support. **Attach State** sends the panel's connection and avatar summary to the model when the host offers that capability.
+
+- **Avatar & Params** provides local avatar switching at the top, current avatar info and quick emotes, and parameter search and paging. Editing requires confirmed write access.
+- **Camera & Dolly** controls camera modes, captures, common settings, and dolly playback or local export.
+- **Chatbox & Actions** defaults to Send immediately, validates message length and line count as you type, automatically toggles the VRChat typing indicator while typing (when direct server tool calls are supported), and offers single input taps.
+- **Status & OSC** shows connection details and up to 50 recent OSC messages with chatbox values redacted.
+
+**Refresh** reads cached state. **Live** refreshes approximately every two seconds while the panel is visible and pauses after ten minutes of inactivity. **Stop All Inputs** has a reserved request slot. Use `--no-mcp-app` or `VRCHAT_MCP_NO_MCP_APP=true` to opt out.
+
+> **Host compatibility**: Verified working end-to-end in **Google Antigravity** (direct tool execution and live state refresh). **Claude Desktop** currently does not proxy `tools/call` (`serverTools`) from MCP App iframes, so the panel falls back to chat-relayed tool requests without live state refresh.
+
 ## OSC Port Configuration
 
 VRChat uses two UDP ports for OSC by default:
@@ -206,6 +220,8 @@ CLI values take precedence over environment variables. Set port `0` for an OS-as
 | `--vrc-user-id <usr_…>` | `VRCHAT_MCP_VRC_USER_ID` | Auto-select one local profile. Specify a user ID to pin the profile. |
 | `--no-local-config` | `VRCHAT_MCP_NO_LOCAL_CONFIG` | `false`. Skip reading local avatar configuration. |
 | `--osc-config-dir <path>` | `VRCHAT_MCP_OSC_CONFIG_DIR` | Search the Windows and Steam Proton OSC paths under the home directory. |
+| `--no-mcp-app` | `VRCHAT_MCP_NO_MCP_APP` | `false`. Disable the MCP App tools and HTML resource. |
+| `--app-html <path>` | `VRCHAT_MCP_APP_HTML` | Unset. Serve the specified HTML file and read it afresh on every resource request. |
 | `--allow-raw-osc` | `VRCHAT_MCP_ALLOW_RAW_OSC` | `false`. Register `send_osc_message`. |
 | `--raw-osc-prefixes <csv>` | `VRCHAT_MCP_RAW_OSC_PREFIXES` | `/avatar/parameters/`, `/input/`, `/chatbox/`, `/usercamera/`, `/dolly/`, `/tracking/`. |
 | `--chatbox-draft-by-default` | `VRCHAT_MCP_CHATBOX_DRAFT_BY_DEFAULT` | `false`. Place chat in the draft field by default when enabled. |
@@ -226,7 +242,7 @@ Successful calls return both text and structured JSON. For avatar writes, `sent`
 | `get_connection_status` | OSC endpoints, OSCQuery discovery, active profile, and timestamp of the latest incoming OSC message. |
 | `get_current_avatar` | Current avatar ID, name, source, and parameter count. |
 | `list_avatar_parameters` | Filter and page current parameters with `search`, `writableOnly`, `limit`, and `offset`. |
-| `set_avatar_parameters` | Set Bool, Int, or Float values using `parameters: [{name, value}]` and optional `confirmTimeoutMs`. |
+| `set_avatar_parameters` | Set Bool, Int, or Float values using `parameters: [{name, value}]` and optional `confirmTimeoutMs`. Pass `expectedAvatarGeneration` to reject writes after an avatar reload. |
 | `set_avatar_emote` | Write `VRCEmote` with an integer `emote` from 0 to 8. |
 | `list_local_avatars` | List the selected profile's local avatars with optional `search` and `limit`. |
 | `change_avatar` | Request `avatarId` and await confirmation for up to `timeoutMs` (default 5,000). |
@@ -243,6 +259,8 @@ Successful calls return both text and structured JSON. For avatar writes, `sent`
 
 With `--allow-raw-osc`, `send_osc_message` sends an `address` and typed `args`. The address must start with an allowed prefix. Argument tags are `i` (int32), `f` (float32), `s` (string), `b` (base64 blob), and `T`/`F` (booleans).
 
+With the MCP App enabled, `open_vrchat_panel` returns the initial view and a text summary. `ui_get_panel_state` is marked for App visibility and reads cached state, except when explicitly asked to reload local avatars.
+
 ---
 
 ## MCP Resources
@@ -256,6 +274,7 @@ With `--allow-raw-osc`, `send_osc_message` sends an `address` and typed `args`. 
 | `vrchat://osc/recent` | Up to 200 incoming OSC messages, with chatbox values redacted |
 | `vrchat://avatar/parameters/{name}` | One parameter. Encode slashes in the name, for example `FT%2Fv2%2FEyeLeft`. |
 | `vrchat://avatars/{avatarId}` | Local avatar configuration from the selected profile |
+| `ui://vrchat-mcp-osc/control-panel.html` | Self-contained control panel with MIME type `text/html;profile=mcp-app` |
 
 ---
 
@@ -293,7 +312,10 @@ pnpm run lint
 pnpm run typecheck
 pnpm run build
 pnpm run test
+npm pack --dry-run
 ```
+
+`pnpm run build` builds the server first and then inlines the UI into `dist/ui/control-panel.html`. Use `pnpm run build:server` for the server alone or `pnpm run build:ui` to rebuild the panel. To iterate in an MCP host, launch the server with `--app-html <absolute-path-to-control-panel.html>`, rebuild that file with `pnpm run build:ui`, and reopen the panel so the host requests the updated HTML. `pnpm run dev:ui` also starts the Vite server for inspecting the page shell. Tool calls require an MCP Apps host.
 
 ---
 

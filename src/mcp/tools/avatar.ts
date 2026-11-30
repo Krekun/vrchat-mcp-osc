@@ -46,14 +46,20 @@ export function registerAvatarTools(server: McpServer, state: VrcState): void {
   registerTool(server, 'set_avatar_parameters', {
     title: 'Set avatar parameters',
     description: 'Set one or more Bool, Int or Float parameters. Optionally wait for matching OSC echoes.',
-    inputSchema: z.object({ parameters: z.array(parameterUpdate).min(1), confirmTimeoutMs: timeout.nonnegative().default(0) }),
+    inputSchema: z.object({ parameters: z.array(parameterUpdate).min(1), confirmTimeoutMs: timeout.nonnegative().default(0),
+      expectedAvatarGeneration: z.number().int().nonnegative().optional() }),
     outputSchema: z.object({ results: z.array(parameterDelivery) }),
     annotations: { idempotentHint: true },
-  }, async ({ parameters, confirmTimeoutMs }, { mcpReq }) => {
+  }, async ({ parameters, confirmTimeoutMs, expectedAvatarGeneration }, { mcpReq }) => {
     const previousWrites = new Map<string, ReturnType<VrcState['setAvatarParameter']>>();
     // Unrelated parameters can be sent together. Repeated writes to one parameter keep their echo windows separate.
     const writes = parameters.map(({ name, value }) => {
-      const send = () => state.setAvatarParameter(name, value, confirmTimeoutMs, mcpReq.signal);
+      const send = async () => {
+        if (expectedAvatarGeneration !== undefined && expectedAvatarGeneration !== state.getAvatarGeneration()) {
+          throw new Error('The active avatar changed before the update was sent. Refresh and try again.');
+        }
+        return state.setAvatarParameter(name, value, confirmTimeoutMs, mcpReq.signal);
+      };
       const write = previousWrites.get(name)?.then(send) ?? send();
       previousWrites.set(name, write);
       return write;

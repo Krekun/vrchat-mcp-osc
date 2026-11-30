@@ -40,8 +40,8 @@ it('uses independent Streamable HTTP sessions with shared VRChat state and suppo
   expect(second.transport.sessionId).toEqual(expect.any(String));
   expect(second.transport.sessionId).not.toBe(firstSession);
   expect(first.client.getServerVersion()?.name).toBe('vrchat-mcp-osc');
-  expect((await first.client.listTools()).tools).toHaveLength(17);
-  expect((await second.client.listResources()).resources).toHaveLength(5);
+  expect((await first.client.listTools()).tools).toHaveLength(19);
+  expect((await second.client.listResources()).resources).toHaveLength(6);
 
   fake.setEcho(() => true);
   await call(first.client, 'set_avatar_parameters', { parameters: [{ name: 'Blend', value: 1 }], confirmTimeoutMs: 1000 });

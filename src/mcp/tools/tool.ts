@@ -18,8 +18,10 @@ export function registerTool<Input extends z.ZodRawShape, Output extends z.ZodRa
     inputSchema: z.ZodObject<Input>;
     outputSchema: z.ZodObject<Output>;
     annotations?: ToolAnnotations;
+    _meta?: Record<string, unknown>;
   }, handler: (args: z.output<z.ZodObject<Input>>, context: ServerContext) =>
     z.input<z.ZodObject<Output>> | Promise<z.input<z.ZodObject<Output>>>,
+  formatText: (output: z.input<z.ZodObject<Output>>) => string = output => JSON.stringify(output),
 ): void {
   server.registerTool(name, {
     ...config,
@@ -28,7 +30,7 @@ export function registerTool<Input extends z.ZodRawShape, Output extends z.ZodRa
     try {
       context.mcpReq.signal.throwIfAborted();
       const output = await handler(args, context);
-      return { content: [{ type: 'text', text: JSON.stringify(output) }], structuredContent: output };
+      return { content: [{ type: 'text', text: formatText(output) }], structuredContent: output };
     } catch (error) {
       const message = context.mcpReq.signal.aborted ? 'The request was cancelled.' :
         error instanceof Error ? error.message : 'The requested operation failed.';
