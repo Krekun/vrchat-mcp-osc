@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   check:
+    name: CI / check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -41,6 +42,7 @@ jobs:
       - run: npm pack --dry-run
 
   audit:
+    name: CI / audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
