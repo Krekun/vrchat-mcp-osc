@@ -295,8 +295,6 @@ pnpm run build
 pnpm run test
 ```
 
-See [Architecture](doc/architecture.md) for discovery, state, and transport details.
-
 ---
 
 ## License
