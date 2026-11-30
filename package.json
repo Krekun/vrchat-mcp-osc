@@ -1,23 +1,47 @@
 {
   "name": "vrchat-mcp-osc",
-  "version": "0.1.0",
-  "description": "vrchat-mcp-osc - VRChat AI Assistant Integration",
-  "private": true,
+  "version": "2.0.0",
+  "description": "VRChat OSC & OSCQuery MCP server (Model Context Protocol)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Krekun/vrchat-mcp-osc.git"
+  },
+  "homepage": "https://github.com/Krekun/vrchat-mcp-osc#readme",
+  "bugs": {
+    "url": "https://github.com/Krekun/vrchat-mcp-osc/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "packageManager": "pnpm@10.6.3",
   "bin": {
-    "vrchat-mcp-osc": "./packages/mcp-server/dist/server.js"
+    "vrchat-mcp-osc": "dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    }
   },
   "files": [
-    "packages/mcp-server/dist",
-    "packages/relay-server/dist",
-    "packages/types/dist",
-    "packages/utils/dist"
+    "dist",
+    "LICENSE",
+    "README.md"
   ],
   "scripts": {
-    "build": "pnpm -r build && chmod +x packages/mcp-server/dist/server.js || echo 'chmod skipped (Windows environment)'",
-    "dev": "pnpm -r dev",
-    "test": "pnpm -r test",
-    "clean": "pnpm -r clean",
-    "lint": "pnpm -r lint"
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "keywords": [
     "vrchat",
@@ -25,16 +49,21 @@
     "mcp",
     "ai-assistant"
   ],
-  "author": "",
-  "license": "MIT",
-  "engines": {
-    "node": ">=18.0.0",
-    "pnpm": ">=8.0.0"
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "zod": "^4.6.0",
+    "bonjour-service": "^1.4.4"
   },
   "devDependencies": {
-    "typescript": "^5.3.3"
-  },
-  "dependencies": {
-    "pnpm": "^10.6.3"
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@eslint/js": "^9.20.0",
+    "typescript-eslint": "^8.24.0",
+    "eslint": "^9.20.0",
+    "typescript": "^5.8.0",
+    "tsup": "^9.0.0",
+    "vitest": "^5.1.2",
+    "@vitest/coverage-v8": "^5.1.2",
+    "@types/node": "^22.0.0"
   }
 }

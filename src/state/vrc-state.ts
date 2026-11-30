@@ -1,0 +1,401 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { avatarIdSchema, type CliConfig } from '../config/cli.js';
+import { type OscMessage, type OscTypedArg } from '../osc/codec.js';
+import { loadLocalConfig, sanitizeName, type LocalAvatar } from '../osc/local-config.js';
+import {
+  avatarParameterPrefix, fetchOscQuerySnapshot, isCameraAddress, parameterType,
+  type OscQueryParameter, type OscQueryPeer, type OscQuerySnapshot, type OscScalar, type OscValue,
+} from '../osc/oscquery.js';
+import { logger } from '../utils/logger.js';
+
+export type OscSender = (address: string, args: readonly OscTypedArg[], host?: string, port?: number) => Promise<number>;
+type AvatarSource = 'oscquery' | 'osc-event' | 'local-config' | 'unknown';
+export type AvatarParameterState = OscQueryParameter;
+
+export interface ConnectionStatus {
+  oscqueryConnected: boolean;
+  oscqueryBaseUrl: string | null;
+  vrcOscHost: string;
+  vrcOscPort: number;
+  listenHost: string;
+  listenPort: number | null;
+  oscqueryHttpPort: number | null;
+  activeUserId: string | null;
+  lastReceivedAt: string | null;
+}
+
+interface Avatar {
+  id: string | null;
+  name: string | null;
+  source: AvatarSource;
+  parameters: Map<string, AvatarParameterState>;
+}
+
+interface RecentOsc {
+  address: string;
+  value: OscValue;
+  receivedAt: string;
+}
+
+type StateEvent = { kind: 'avatar'; id: string } | { kind: 'parameter'; name: string; value: OscValue };
+
+function valueOf(arg: OscTypedArg): OscScalar {
+  switch (arg.type) {
+    case 'T': return true;
+    case 'F': return false;
+    case 'b': return arg.value.toString('base64');
+    case 'f': return Number.isFinite(arg.value) ? arg.value : null;
+    default: return arg.value;
+  }
+}
+
+function numericArg(value: number, int: boolean): OscTypedArg {
+  if (int && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647) return { type: 'i', value };
+  if (!int && Number.isFinite(Math.fround(value))) return { type: 'f', value: Math.fround(value) };
+  throw new Error(int ? 'Expected a signed 32-bit integer.' : 'Expected a finite OSC float.');
+}
+
+export function toAvatarArgument(rawValue: string | number | boolean, type: AvatarParameterState['type']): OscTypedArg {
+  const text = typeof rawValue === 'string' ? rawValue.trim().toLowerCase() : rawValue;
+  const value = text === 'true' ? true : text === 'false' ? false :
+    typeof text === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/.test(text) ? Number(text) : text;
+  const inferred = type === 'Unknown' ? typeof value === 'boolean' ? 'Bool' :
+    typeof value === 'number' && Number.isInteger(value) ? 'Int' : 'Float' : type;
+  if (inferred === 'Bool') {
+    if (value === true || value === 1) return { type: 'T' };
+    if (value === false || value === 0) return { type: 'F' };
+    throw new Error('Expected true, false, 1, or 0 for an OSC boolean.');
+  }
+  if (inferred === 'Int' || inferred === 'Float') {
+    if (typeof value === 'string') throw new Error('Expected a numeric avatar parameter value.');
+    return numericArg(Number(value), inferred === 'Int');
+  }
+  throw new Error('Only Bool, Int, and Float avatar parameters can be set.');
+}
+
+function matchesEcho(value: OscValue, expected: OscScalar): boolean {
+  if (typeof expected === 'boolean' && typeof value === 'number') return value === Number(expected);
+  return value === expected;
+}
+
+interface PreviousQuery {
+  name: string;
+  parameterNames: Set<string>;
+}
+
+// True when the tree still describes the avatar that was worn before.
+function repeatsPrevious(snapshot: OscQuerySnapshot, previous: PreviousQuery | undefined): boolean {
+  return previous !== undefined && snapshot.avatarName !== null &&
+    sanitizeName(snapshot.avatarName) === previous.name &&
+    snapshot.parameters.size === previous.parameterNames.size &&
+    Array.from(snapshot.parameters.keys()).every(name => previous.parameterNames.has(name));
+}
+
+// While an avatar loads, VRChat first updates only the ID, then clears the tree, then fills it in.
+const avatarLoadDelays = [0, 100, 250, 500, 1000, 2000];
+const recentCapacity = 200;
+const stopError = () => new Error('VRChat state is shutting down.');
+
+export class VrcState {
+  private readonly status: ConnectionStatus;
+  private avatar: Avatar = { id: null, name: null, source: 'unknown', parameters: new Map() };
+  private oscName?: string;
+  private queryName?: string;
+  private previousQuery?: PreviousQuery;
+  private queryParameters = new Map<string, OscQueryParameter>();
+  private liveParameters = new Map<string, { value: OscValue; type: AvatarParameterState['type'] }>();
+  private outputNames = new Map<string, string>();
+  private localAvatars = new Map<string, LocalAvatar>();
+  readonly cameraState = new Map<string, OscValue>();
+  private readonly liveCamera = new Map<string, OscValue>();
+  private readonly recent = new Array<RecentOsc>(recentCapacity);
+  private recentIndex = 0;
+  private recentCount = 0;
+  private readonly listeners = new Set<(event: StateEvent) => void>();
+  private readonly lifetime = new AbortController();
+  private refreshAbort?: AbortController;
+  private refresh?: Promise<void>;
+  private peer?: OscQueryPeer;
+
+  constructor(private readonly config: CliConfig, private readonly sender: OscSender) {
+    this.status = {
+      oscqueryConnected: false, oscqueryBaseUrl: null, vrcOscHost: config.oscSendHost, vrcOscPort: config.oscSendPort,
+      listenHost: config.oscReceiveHost, listenPort: null, oscqueryHttpPort: null, activeUserId: null, lastReceivedAt: null,
+    };
+  }
+
+  getStatus(): ConnectionStatus { return { ...this.status }; }
+  getCurrentAvatar() {
+    const { id, name, source, parameters } = this.avatar;
+    return { id, name, source, parameterCount: parameters.size };
+  }
+  getParameter(name: string): AvatarParameterState | undefined { return this.avatar.parameters.get(name); }
+  listParameters(): AvatarParameterState[] { return Array.from(this.avatar.parameters.values()); }
+  getLocalAvatar(id: string): LocalAvatar | undefined { return this.localAvatars.get(id); }
+  listLocalAvatars(): LocalAvatar[] { return Array.from(this.localAvatars.values()); }
+  getRecentOsc(): RecentOsc[] {
+    const oldest = (this.recentIndex + recentCapacity - this.recentCount) % recentCapacity;
+    return Array.from({ length: this.recentCount }, (_, index) => this.recent[(oldest + index) % recentCapacity]!);
+  }
+
+  setListenPort(port: number): void { this.status.listenPort = port; }
+  setOscQueryHttpPort(port: number): void { this.status.oscqueryHttpPort = port; }
+
+  setOscQueryPeer(peer: OscQueryPeer | null): Promise<void> {
+    this.peer = peer ?? undefined;
+    this.status.oscqueryConnected = Boolean(peer);
+    this.status.oscqueryBaseUrl = peer?.baseUrl ?? null;
+    this.status.vrcOscHost = peer?.oscHost ?? this.config.oscSendHost;
+    this.status.vrcOscPort = peer?.oscPort ?? this.config.oscSendPort;
+    return this.refreshAvatar();
+  }
+
+  sendOsc(address: string, args: readonly OscTypedArg[]): Promise<number> {
+    return this.sender(address, args, this.status.vrcOscHost, this.status.vrcOscPort);
+  }
+
+  pinOscSender(): OscSender {
+    const { vrcOscHost, vrcOscPort } = this.status;
+    return (address, args) => this.sender(address, args, vrcOscHost, vrcOscPort);
+  }
+
+  receive(message: OscMessage): void {
+    if (this.lifetime.signal.aborted) return;
+    const { address, args } = message;
+    const values = args.map(valueOf);
+    const value: OscValue = values.length > 1 ? values : values[0] ?? null;
+    const receivedAt = new Date().toISOString();
+    this.status.lastReceivedAt = receivedAt;
+    this.recent[this.recentIndex] = { address, value: address.startsWith('/chatbox/') ? null : value, receivedAt };
+    this.recentIndex = (this.recentIndex + 1) % recentCapacity;
+    this.recentCount = Math.min(this.recentCount + 1, recentCapacity);
+
+    if (address === '/avatar/change' && typeof value === 'string' && avatarIdSchema.safeParse(value).success) {
+      this.resetAvatar(value, 'osc-event');
+      this.publish({ kind: 'avatar', id: value });
+      void this.refreshAvatar();
+      return;
+    }
+    if (address === '/avatar/name' && typeof value === 'string') {
+      this.oscName = sanitizeName(value);
+      this.resolveName();
+      return;
+    }
+    const name = this.outputNames.get(address) ?? (address.startsWith(avatarParameterPrefix) ?
+      address.slice(avatarParameterPrefix.length) : undefined);
+    if (name) {
+      const previous = this.avatar.parameters.get(name);
+      const type = parameterType(args[0]?.type);
+      this.liveParameters.set(name, { value, type });
+      this.avatar.parameters.set(name, previous ? { ...previous, value, type: previous.type === 'Unknown' ? type : previous.type } :
+        { name, address, type, value, writable: true, range: null });
+      this.publish({ kind: 'parameter', name, value });
+    }
+    if (isCameraAddress(address)) {
+      this.liveCamera.set(address, value);
+      this.cameraState.set(address, value);
+    }
+  }
+
+  private resetAvatar(id: string, source: AvatarSource): void {
+    if (id !== this.avatar.id && !this.config.vrcUserId) {
+      this.localAvatars.clear();
+      this.status.activeUserId = null;
+    }
+    // VRChat repeats the change event after loading, so keep the reference when the ID is unchanged.
+    if (id !== this.avatar.id) {
+      this.previousQuery = this.queryName === undefined ? undefined :
+        { name: this.queryName, parameterNames: new Set(this.queryParameters.keys()) };
+    }
+    this.avatar = { id, name: null, source, parameters: new Map() };
+    this.queryName = undefined;
+    this.queryParameters.clear();
+    this.oscName = undefined;
+    this.liveParameters.clear();
+    this.outputNames.clear();
+  }
+
+  private resolveName(): void {
+    const local = this.avatar.id ? this.localAvatars.get(this.avatar.id)?.name : undefined;
+    this.avatar.name = this.queryName ?? this.oscName ?? local ?? null;
+    if (this.queryName !== undefined) this.avatar.source = 'oscquery';
+    else if (this.oscName !== undefined) this.avatar.source = 'osc-event';
+    else if (local !== undefined && this.avatar.source === 'unknown') this.avatar.source = 'local-config';
+  }
+
+  async reloadLocalAvatars(): Promise<void> {
+    this.lifetime.signal.throwIfAborted();
+    const avatar = this.avatar;
+    const local = await loadLocalConfig(this.config, avatar.id);
+    this.lifetime.signal.throwIfAborted();
+    if (avatar !== this.avatar) return;
+    this.localAvatars = local.avatars;
+    this.status.activeUserId = local.activeUserId;
+    this.applyParameters();
+    this.resolveName();
+  }
+
+  refreshAvatar(): Promise<void> {
+    if (this.lifetime.signal.aborted) return Promise.resolve();
+    this.refreshAbort?.abort();
+    this.refreshAbort = new AbortController();
+    this.refresh ??= this.drainRefreshes();
+    return this.refresh;
+  }
+
+  private async drainRefreshes(): Promise<void> {
+    while (this.refreshAbort && !this.lifetime.signal.aborted) {
+      const controller = this.refreshAbort;
+      try { await this.rebuildAvatar(controller.signal); }
+      catch {
+        if (!controller.signal.aborted) logger.warn('Could not rebuild VRChat avatar state');
+      }
+      if (this.refreshAbort === controller) this.refreshAbort = undefined;
+    }
+    this.refresh = undefined;
+  }
+
+  private async rebuildAvatar(signal: AbortSignal): Promise<void> {
+    const peer = this.peer;
+    const id = this.avatar.id;
+    const fromEvent = this.avatar.source === 'osc-event';
+    const preliminary = await loadLocalConfig(this.config, id);
+    signal.throwIfAborted();
+    this.localAvatars = preliminary.avatars;
+    this.status.activeUserId = preliminary.activeUserId;
+    this.applyParameters();
+    this.resolveName();
+    if (!peer) return;
+
+    let snapshot: OscQuerySnapshot | undefined;
+    const delays = fromEvent && id ? avatarLoadDelays : [0];
+    for (const [attempt, delay] of delays.entries()) {
+      if (delay) await sleep(delay, undefined, { signal });
+      try {
+        snapshot = await fetchOscQuerySnapshot(peer.baseUrl, signal);
+      } catch {
+        signal.throwIfAborted();
+        logger.debug('Could not fetch the VRChat OSCQuery snapshot');
+        continue;
+      }
+      if (!fromEvent || !id) break;
+      const loading = snapshot.avatarId ? snapshot.avatarId !== id : snapshot.parameters.size === 0;
+      // Two avatars can share a name and parameters, so accept a matching tree on the last attempt.
+      const stale = attempt < delays.length - 1 && repeatsPrevious(snapshot, this.previousQuery);
+      if (!loading && !stale) break;
+      snapshot = undefined;
+    }
+    signal.throwIfAborted();
+    if (!snapshot) return;
+
+    const queryId = avatarIdSchema.safeParse(snapshot.avatarId);
+    if (queryId.success && queryId.data !== this.avatar.id) {
+      const selected = await loadLocalConfig(this.config, queryId.data);
+      signal.throwIfAborted();
+      this.resetAvatar(queryId.data, 'oscquery');
+      this.localAvatars = selected.avatars;
+      this.status.activeUserId = selected.activeUserId;
+    }
+    if (snapshot.avatarName) this.queryName = sanitizeName(snapshot.avatarName);
+    this.queryParameters = snapshot.parameters;
+    this.applyParameters();
+    for (const [address, parameter] of snapshot.cameraParameters) {
+      if (!this.liveCamera.has(address)) this.cameraState.set(address, parameter.value);
+    }
+    this.resolveName();
+  }
+
+  private applyParameters(): void {
+    const parameters = new Map<string, AvatarParameterState>();
+    const outputNames = new Map<string, string>();
+    const local = this.avatar.id ? this.localAvatars.get(this.avatar.id) : undefined;
+    for (const item of local?.parameters ?? []) {
+      if (!item.name) continue;
+      const endpoint = item.input ?? item.output;
+      if (item.output) outputNames.set(item.output.address, item.name);
+      if (endpoint) parameters.set(item.name, {
+        name: item.name, address: endpoint.address, type: parameterType(endpoint.type), value: null,
+        writable: Boolean(item.input), range: null,
+      });
+    }
+    for (const [name, parameter] of this.queryParameters) parameters.set(name, {
+      ...parameter, type: parameter.type === 'Unknown' ? parameters.get(name)?.type ?? 'Unknown' : parameter.type,
+    });
+    for (const [name, live] of this.liveParameters) {
+      const previous = parameters.get(name);
+      parameters.set(name, previous ? { ...previous, value: live.value, type: previous.type === 'Unknown' ? live.type : previous.type } :
+        { name, address: avatarParameterPrefix + name, type: live.type, value: live.value, writable: true, range: null });
+    }
+    this.avatar.parameters = parameters;
+    this.outputNames = outputNames;
+  }
+
+  private publish(event: StateEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+
+  private waitFor<T>(match: (event: StateEvent) => T | undefined, timeoutMs: number, signal?: AbortSignal): Promise<T | null> {
+    const combined = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+    const promise = new Promise<T | null>((resolve, reject) => {
+      combined.throwIfAborted();
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.listeners.delete(listener);
+        combined.removeEventListener('abort', abort);
+      };
+      const abort = () => { cleanup(); reject(combined.reason); };
+      const listener = (event: StateEvent) => {
+        const value = match(event);
+        if (value !== undefined) { cleanup(); resolve(value); }
+      };
+      const timer = setTimeout(() => { cleanup(); resolve(null); }, timeoutMs);
+      this.listeners.add(listener);
+      combined.addEventListener('abort', abort, { once: true });
+    });
+    // UDP send completion can arrive after cancellation of this wait.
+    void promise.catch(() => {});
+    return promise;
+  }
+
+  waitForAvatarChange(avatarId: string, timeoutMs: number, signal?: AbortSignal): Promise<string | null> {
+    return this.waitFor(event => event.kind === 'avatar' && event.id === avatarId ? event.id : undefined, timeoutMs, signal);
+  }
+
+  waitForParameterValue(name: string, timeoutMs: number, signal?: AbortSignal): Promise<OscValue> {
+    return this.waitFor(event => event.kind === 'parameter' && event.name === name ? event.value : undefined, timeoutMs, signal);
+  }
+
+  async setAvatarParameter(name: string, rawValue: string | number | boolean,
+    confirmTimeoutMs = 0, signal?: AbortSignal) {
+    this.lifetime.signal.throwIfAborted();
+    signal?.throwIfAborted();
+    if (!name || name.includes('\0') || /[\s*?{},[\]]/u.test(name)) throw new Error('Invalid avatar parameter name.');
+    const parameter = this.avatar.parameters.get(name);
+    if (parameter && !parameter.writable) throw new Error('The avatar parameter is read-only.');
+    const address = parameter?.address ?? avatarParameterPrefix + name;
+    const arg = toAvatarArgument(rawValue, parameter?.type ?? 'Unknown');
+    const value = valueOf(arg);
+    const owner = this.avatar;
+    const controller = new AbortController();
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const echo = confirmTimeoutMs > 0 ? this.waitFor(event => event.kind === 'parameter' && event.name === name &&
+      this.avatar === owner && matchesEcho(event.value, value) ? true : undefined, confirmTimeoutMs, combined) : undefined;
+    try {
+      const bytes = await this.sendOsc(address, [arg]);
+      const deliveryStatus = echo ? (await echo ? 'confirmed' : 'unconfirmed') : 'sent';
+      return { name, address, type: parameterType(arg.type), value, bytes, deliveryStatus } as const;
+    } finally {
+      controller.abort();
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.lifetime.abort(stopError());
+    this.refreshAbort?.abort();
+    await this.refresh;
+    this.status.listenPort = null;
+    this.status.oscqueryHttpPort = null;
+    this.status.oscqueryConnected = false;
+    this.status.oscqueryBaseUrl = null;
+  }
+}
