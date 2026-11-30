@@ -1,12 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { expect, it, onTestFinished } from 'vitest';
 import { startHttpTransport } from '../../src/mcp/transports.js';
 import { call, connectInMemory, createRuntime, fakeVrchat, readJson, testConfig } from '../helpers/fixtures.js';
 
+const { version: packageVersion } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
+
 it('initializes, advertises capabilities, and round-trips tools and resources in memory', async () => {
   const runtime = createRuntime('--no-local-config');
   const client = await connectInMemory(runtime);
-  expect(client.getServerVersion()).toMatchObject({ name: 'vrchat-mcp-osc', version: '2.0.0' });
+  expect(client.getServerVersion()).toMatchObject({ name: 'vrchat-mcp-osc', version: packageVersion });
   expect(client.getServerCapabilities()).toMatchObject({ tools: expect.any(Object), resources: expect.any(Object) });
   await client.ping();
   expect(await call(client, 'get_connection_status')).toEqual(await readJson(client, 'vrchat://status'));
