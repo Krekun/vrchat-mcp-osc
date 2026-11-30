@@ -64,7 +64,7 @@
     "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^22.0.0",
     "@vitest/coverage-v8": "^5.1.2",
-    "eslint": "^9.20.0",
+    "eslint": "^10.15.0",
     "preact": "^11.2.0",
     "tsup": "^9.0.0",
     "typescript": "^5.8.0",
