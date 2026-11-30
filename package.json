@@ -1,6 +1,6 @@
 {
   "name": "vrchat-mcp-osc",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "VRChat OSC & OSCQuery MCP server (Model Context Protocol)",
   "license": "MIT",
   "repository": {
