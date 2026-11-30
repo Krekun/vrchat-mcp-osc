@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import type { OscTypedArg } from '../../src/osc/codec.js';
+import { modeSettleMs } from '../../src/mcp/tools/camera.js';
 import { call, connectInMemory, createRuntime, fakeVrchat, readJson } from '../helpers/fixtures.js';
 
 it('maps camera, dolly, tracker, and opt-in OSC operations to typed datagrams', async () => {
@@ -13,11 +14,14 @@ it('maps camera, dolly, tracker, and opt-in OSC operations to typed datagrams', 
   const rotation = { x: 90, y: 0, z: -45 };
   const f = (...values: number[]): OscTypedArg[] => values.map(value => ({ type: 'f', value }));
 
+  const cameraStarted = performance.now();
   expect(await call(client, 'control_user_camera', {
     mode: 2, pose: { ...position, rx: 90, ry: 0, rz: -45 }, toggles: { Lock: false }, sliders: { Zoom: 1 }, action: 'Capture',
   })).toMatchObject({
     addresses: ['/usercamera/Mode', '/usercamera/Pose', '/usercamera/Lock', '/usercamera/Zoom', '/usercamera/Capture'],
   });
+  // VRChat ignores commands that follow a mode switch too closely.
+  expect(performance.now() - cameraStarted).toBeGreaterThanOrEqual(modeSettleMs - 20);
   const dolly = [
     [{ action: 'play' }, '/dolly/Play', [{ type: 'T' }]],
     [{ action: 'stop' }, '/dolly/Play', [{ type: 'F' }]],

@@ -108,18 +108,39 @@ it('discovers OSCQuery at startup, confirms matching echoes and replaces avatar 
   expect(await writing).toMatchObject({ results: [{ value: 0.5, deliveryStatus: 'unconfirmed' }] });
   expect(runtime.state.getParameter('FT/v2/EyeLeft')?.value).toBe(0.75);
 
+  const unknown = await client.callTool({ name: 'set_avatar_parameters', arguments: { parameters: [{ name: 'Typo', value: true }] } });
+  expect(unknown).toMatchObject({ isError: true, structuredContent: { error: expect.stringMatching(/no parameter named "Typo"/) } });
+  expect(fake.received.some(message => message.address === '/avatar/parameters/Typo')).toBe(false);
+
+  // VRChat echoes and stores an ID it cannot load, but keeps serving the previous avatar's tree.
+  const loadedTree = fake.queryRequests.length;
+  const rejected = client.callTool({ name: 'change_avatar', arguments: { avatarId: 'avtr_invalid', timeoutMs: 800 } });
+  await expect.poll(() => fake.received.at(-1)).toMatchObject({
+    address: '/avatar/change', args: [{ type: 's', value: 'avtr_invalid' }],
+  });
+  fake.setTree(avatarTree('avtr_invalid', 'OSCQuery avatar', {
+    'FT/v2/EyeLeft': { TYPE: 'f', VALUE: [0.75], ACCESS: 3 }, ReadOnly: { TYPE: 'i', VALUE: [42], ACCESS: 1 },
+  }));
+  await fake.push(port, { address: '/avatar/change', args: [{ type: 's', value: 'avtr_invalid' }] });
+  expect(await rejected).toMatchObject({ isError: true, structuredContent: { error: expect.stringMatching(/did not load/) } });
+  expect(fake.queryRequests.length).toBeGreaterThan(loadedTree);
+
   const snapshotsBeforeChange = fake.queryRequests.filter(path => path === '/').length;
   const change = call(client, 'change_avatar', { avatarId: 'avtr_next', timeoutMs: 1500 });
   await expect.poll(() => fake.received.at(-1)).toMatchObject({
     address: '/avatar/change', args: [{ type: 's', value: 'avtr_next' }],
   });
+  // A real load clears the tree before the new avatar appears.
+  fake.setTree({ FULL_PATH: '/', CONTENTS: { avatar: { CONTENTS: { parameters: { CONTENTS: {} } } } } });
   await fake.push(port, { address: '/avatar/change', args: [{ type: 's', value: 'avtr_next' }] });
   expect(await change).toMatchObject({ avatarId: 'avtr_next', deliveryStatus: 'confirmed' });
   await expect.poll(() => fake.queryRequests.filter(path => path === '/').length).toBeGreaterThan(snapshotsBeforeChange);
   // Even after the first fetch of the old tree, the old parameters stay cleared.
   expect(runtime.state.getCurrentAvatar()).toMatchObject({ id: 'avtr_next', parameterCount: 0 });
-  fake.setTree(avatarTree('avtr_next', 'Replacement', { Toggle: { TYPE: 'F', VALUE: [false], ACCESS: 3 } }));
-  await expect.poll(() => runtime.state.getCurrentAvatar()).toMatchObject({ name: 'Replacement', parameterCount: 1 });
+  fake.setTree(avatarTree('avtr_next', 'Replacement', {
+    Toggle: { TYPE: 'F', VALUE: [false], ACCESS: 3 }, VRCEmote: { TYPE: 'i', VALUE: [0], ACCESS: 3 },
+  }));
+  await expect.poll(() => runtime.state.getCurrentAvatar()).toMatchObject({ name: 'Replacement', parameterCount: 2 });
   expect(runtime.state.getParameter('FT/v2/EyeLeft')).toBeUndefined();
 
   const timedOut = await client.callTool({ name: 'change_avatar', arguments: { avatarId: 'avtr_missing', timeoutMs: 30 } });

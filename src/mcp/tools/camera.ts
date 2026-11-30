@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { OscTypedArg } from '../../osc/codec.js';
@@ -20,12 +21,15 @@ const sliders = z.strictObject({
 const modeSchema = z.number().int().min(0).max(6).describe('0 Off, 1 Photo, 2 Stream, 3 Emoji, 4 Multilayer, 5 Print, 6 Drone');
 const poseSchema = vectorSchema.extend({ rx: floatSchema, ry: floatSchema, rz: floatSchema });
 const cameraActions = z.enum(['Capture', 'CaptureDelayed', 'Close']);
-const dollyActions = z.enum(['play', 'stop', 'play_delayed', 'import', 'export', 'export_local']);
+/** Measured against VRChat: commands sent sooner than this after /usercamera/Mode are ignored. */
+export const modeSettleMs = 500;
+const dollyActions =z.enum(['play', 'stop', 'play_delayed', 'import', 'export', 'export_local']);
 
 export function registerCameraTools(server: McpServer, send: OscSender): void {
   registerTool(server, 'control_user_camera', {
     title: 'Control user camera',
-    description: 'Set camera mode, pose, toggles and sliders, then optionally take a photo or close the camera.',
+    description: 'Set camera mode, pose, toggles and sliders, then optionally take a photo or close the camera. ' +
+      'Settings and actions only take effect while the VRChat camera is open. A mode change adds a short wait before later commands.',
     inputSchema: z.object({ mode: modeSchema.optional(), action: cameraActions.optional(), pose: poseSchema.optional(),
       toggles: toggles.optional(), sliders: sliders.optional() }),
     outputSchema: z.object({ addresses: z.array(z.string()), bytes: z.number() }),
@@ -46,11 +50,13 @@ export function registerCameraTools(server: McpServer, send: OscSender): void {
     if (!commands.length) throw new Error('Specify at least one camera setting or action.');
     let bytes = 0;
     const addresses: string[] = [];
-    for (const [name, args] of commands) {
+    for (const [index, [name, args]] of commands.entries()) {
       mcpReq.signal.throwIfAborted();
       const address = `/usercamera/${name}`;
       bytes += await send(address, args);
       addresses.push(address);
+      // VRChat rebuilds the camera after a mode switch and drops commands that arrive before it is ready.
+      if (name === 'Mode' && index < commands.length - 1) await sleep(modeSettleMs, undefined, { signal: mcpReq.signal });
     }
     return { addresses, bytes };
   });

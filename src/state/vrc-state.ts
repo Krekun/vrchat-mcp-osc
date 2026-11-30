@@ -361,6 +361,38 @@ export class VrcState {
     return this.waitFor(event => event.kind === 'avatar' && event.id === avatarId ? event.id : undefined, timeoutMs, signal);
   }
 
+  /** Describes the avatar tree currently loaded, for telling a real load apart from a bare ID echo. */
+  captureAvatarTree(): PreviousQuery | undefined {
+    return this.queryName === undefined ? undefined :
+      { name: this.queryName, parameterNames: new Set(this.queryParameters.keys()) };
+  }
+
+  /**
+   * VRChat echoes /avatar/change and stores the requested ID even when the avatar cannot be loaded,
+   * so the echo alone does not prove a change. A real load first clears the OSCQuery tree and then
+   * replaces it with the new avatar. Resolves true once either is seen, or when OSCQuery is unavailable.
+   */
+  async waitForAvatarLoad(avatarId: string, before: PreviousQuery | undefined, timeoutMs: number,
+    signal?: AbortSignal): Promise<boolean> {
+    const peer = this.peer;
+    if (!peer) return true;
+    const combined = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      combined.throwIfAborted();
+      try {
+        const snapshot = await fetchOscQuerySnapshot(peer.baseUrl, combined);
+        if (!snapshot.avatarId && snapshot.parameters.size === 0) return true;
+        if (snapshot.avatarId === avatarId && !repeatsPrevious(snapshot, before)) return true;
+      } catch {
+        combined.throwIfAborted();
+        logger.debug('Could not fetch the VRChat OSCQuery snapshot');
+      }
+      await sleep(Math.max(0, Math.min(100, deadline - Date.now())), undefined, { signal: combined });
+    }
+    return false;
+  }
+
   waitForParameterValue(name: string, timeoutMs: number, signal?: AbortSignal): Promise<OscValue> {
     return this.waitFor(event => event.kind === 'parameter' && event.name === name ? event.value : undefined, timeoutMs, signal);
   }
@@ -371,6 +403,10 @@ export class VrcState {
     signal?.throwIfAborted();
     if (!name || name.includes('\0') || /[\s*?{},[\]]/u.test(name)) throw new Error('Invalid avatar parameter name.');
     const parameter = this.avatar.parameters.get(name);
+    // Once the avatar's parameter list is known, a missing name is almost always a typo VRChat would silently drop.
+    if (!parameter && this.avatar.parameters.size > 0) {
+      throw new Error(`The current avatar has no parameter named "${name}". Use list_avatar_parameters to see valid names.`);
+    }
     if (parameter && !parameter.writable) throw new Error('The avatar parameter is read-only.');
     const address = parameter?.address ?? avatarParameterPrefix + name;
     const arg = toAvatarArgument(rawValue, parameter?.type ?? 'Unknown');

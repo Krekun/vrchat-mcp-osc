@@ -90,7 +90,8 @@ export function registerAvatarTools(server: McpServer, state: VrcState): void {
 
   registerTool(server, 'change_avatar', {
     title: 'Change avatar',
-    description: 'Send an avatar change request and wait for the corresponding /avatar/change event.',
+    description: 'Send an avatar change request and wait until VRChat actually starts loading the avatar. ' +
+      'Fails if VRChat only echoes the ID without loading it, which happens for invalid or unavailable avatar IDs.',
     inputSchema: z.object({ avatarId: avatarIdSchema, timeoutMs: timeout.positive().default(5000) }),
     outputSchema: z.object({ avatarId: avatarIdSchema, bytes: z.number(), deliveryStatus: deliveryStatusSchema }),
     annotations: { destructiveHint: false },
@@ -99,10 +100,18 @@ export function registerAvatarTools(server: McpServer, state: VrcState): void {
     const cancel = new AbortController();
     const signal = AbortSignal.any([context.mcpReq.signal, cancel.signal]);
     signal.throwIfAborted();
+    const deadline = Date.now() + timeoutMs;
+    const before = state.getCurrentAvatar().id === avatarId ? undefined : state.captureAvatarTree();
     const changed = state.waitForAvatarChange(avatarId, timeoutMs, signal);
     try {
       const bytes = await state.sendOsc('/avatar/change', [{ type: 's', value: avatarId }]);
       if (!await changed) throw new Error('Timed out waiting for VRChat to confirm the avatar change.');
+      await progress(context, 0.5, 1, 'Waiting for the avatar to load');
+      if (before && !await state.waitForAvatarLoad(avatarId, before, Math.max(0, deadline - Date.now()), signal)) {
+        void state.refreshAvatar();
+        throw new Error('VRChat acknowledged the avatar ID but did not load it. ' +
+          'The ID may be invalid, private, or not accessible to this account.');
+      }
       await progress(context, 1, 1, 'Avatar change confirmed');
       return { avatarId, bytes, deliveryStatus: 'confirmed' as const };
     } finally {
