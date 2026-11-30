@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import {
@@ -13,6 +14,7 @@ import { runCli } from '../../src/cli.js';
 import { logger } from '../../src/utils/logger.js';
 import { testConfig } from '../helpers/fixtures.js';
 
+const { version: packageVersion } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 const bundle = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 const args = [bundle, '--no-local-config', '--osc-send-port', '0', '--osc-receive-port', '0'];
 // An installed client may set VRCHAT_MCP_* variables in the environment running the tests.
@@ -65,7 +67,7 @@ it('connects the installed v2 StdioClientTransport to the built CLI', async () =
   const transport = new StdioClientTransport({ command: process.execPath, args: [...args, '--no-oscquery'], env, stderr: 'pipe' });
   onTestFinished(() => client.close());
   await client.connect(transport, { timeout: 3000 });
-  expect(client.getServerVersion()).toMatchObject({ name: 'vrchat-mcp-osc', version: '2.0.0' });
+  expect(client.getServerVersion()).toMatchObject({ name: 'vrchat-mcp-osc', version: packageVersion });
   expect((await client.listTools()).tools).toHaveLength(17);
   expect((await client.listResources()).resources).toHaveLength(5);
 });
@@ -113,7 +115,7 @@ it('serves initialize, tools/list and resources/list and exits zero within two s
 
   expect(await request(1, 'initialize', {
     protocolVersion: DEFAULT_NEGOTIATED_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'smoke-test', version: '1.0.0' },
-  })).toMatchObject({ serverInfo: { name: 'vrchat-mcp-osc', version: '2.0.0' } });
+  })).toMatchObject({ serverInfo: { name: 'vrchat-mcp-osc', version: packageVersion } });
   send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   const tools = await request(2, 'tools/list');
   expect(tools.tools).toHaveLength(17);

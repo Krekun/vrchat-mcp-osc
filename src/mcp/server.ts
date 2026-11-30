@@ -9,7 +9,7 @@ import { logger } from '../utils/logger.js';
 import { registerResources } from './resources.js';
 import { registerTools } from './tools/index.js';
 
-export const serverVersion = '2.0.0';
+export const serverVersion = '2.0.1';
 
 export class VrchatMcpServer {
   readonly state: VrcState;
