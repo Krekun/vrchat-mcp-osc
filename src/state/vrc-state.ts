@@ -99,12 +99,14 @@ const stopError = () => new Error('VRChat state is shutting down.');
 export class VrcState {
   private readonly status: ConnectionStatus;
   private avatar: Avatar = { id: null, name: null, source: 'unknown', parameters: new Map() };
+  private avatarGeneration = 0;
   private oscName?: string;
   private queryName?: string;
   private previousQuery?: PreviousQuery;
   private queryParameters = new Map<string, OscQueryParameter>();
   private liveParameters = new Map<string, { value: OscValue; type: AvatarParameterState['type'] }>();
   private outputNames = new Map<string, string>();
+  private confirmedLocalInputs = new Set<string>();
   private localAvatars = new Map<string, LocalAvatar>();
   readonly cameraState = new Map<string, OscValue>();
   private readonly liveCamera = new Map<string, OscValue>();
@@ -125,6 +127,10 @@ export class VrcState {
   }
 
   getStatus(): ConnectionStatus { return { ...this.status }; }
+  getAvatarGeneration(): number { return this.avatarGeneration; }
+  isParameterWritableConfirmed(name: string): boolean {
+    return this.queryParameters.get(name)?.writable === true || this.confirmedLocalInputs.has(name);
+  }
   getCurrentAvatar() {
     const { id, name, source, parameters } = this.avatar;
     return { id, name, source, parameterCount: parameters.size };
@@ -198,6 +204,7 @@ export class VrcState {
   }
 
   private resetAvatar(id: string, source: AvatarSource): void {
+    this.avatarGeneration++;
     if (id !== this.avatar.id && !this.config.vrcUserId) {
       this.localAvatars.clear();
       this.status.activeUserId = null;
@@ -213,6 +220,7 @@ export class VrcState {
     this.oscName = undefined;
     this.liveParameters.clear();
     this.outputNames.clear();
+    this.confirmedLocalInputs.clear();
   }
 
   private resolveName(): void {
@@ -308,10 +316,12 @@ export class VrcState {
   private applyParameters(): void {
     const parameters = new Map<string, AvatarParameterState>();
     const outputNames = new Map<string, string>();
+    const confirmedLocalInputs = new Set<string>();
     const local = this.avatar.id ? this.localAvatars.get(this.avatar.id) : undefined;
     for (const item of local?.parameters ?? []) {
       if (!item.name) continue;
       const endpoint = item.input ?? item.output;
+      if (item.input) confirmedLocalInputs.add(item.name);
       if (item.output) outputNames.set(item.output.address, item.name);
       if (endpoint) parameters.set(item.name, {
         name: item.name, address: endpoint.address, type: parameterType(endpoint.type), value: null,
@@ -328,6 +338,7 @@ export class VrcState {
     }
     this.avatar.parameters = parameters;
     this.outputNames = outputNames;
+    this.confirmedLocalInputs = confirmedLocalInputs;
   }
 
   private publish(event: StateEvent): void {

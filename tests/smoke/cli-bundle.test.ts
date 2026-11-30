@@ -11,8 +11,9 @@ import {
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { runCli } from '../../src/cli.js';
+import { panelUri } from '../../src/mcp/app.js';
 import { logger } from '../../src/utils/logger.js';
-import { testConfig } from '../helpers/fixtures.js';
+import { tempDirectory, testConfig } from '../helpers/fixtures.js';
 
 const { version: packageVersion } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 const bundle = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
@@ -27,6 +28,20 @@ const httpArgs = [
   '--transport', 'http', '--http-host', httpHost, '--http-port', '0', '--http-token', httpToken,
   '--no-local-config', '--no-oscquery', '--osc-receive-port', '0', '--osc-send-port', '0',
 ];
+
+async function expectBundledPanel(client: Client) {
+  const mimeType = 'text/html;profile=mcp-app';
+  expect((await client.listTools(undefined, { timeout: 3000 })).tools).toHaveLength(19);
+  const { resources } = await client.listResources(undefined, { timeout: 3000 });
+  expect(resources).toHaveLength(6);
+  expect(resources).toContainEqual(expect.objectContaining({ uri: panelUri, mimeType }));
+  expect(await client.readResource({ uri: panelUri }, { timeout: 3000 })).toMatchObject({
+    contents: [{ uri: panelUri, mimeType, text: expect.stringContaining('<title>VRChat Control Panel</title>') }],
+  });
+  expect(await client.callTool({ name: 'open_vrchat_panel', arguments: {} }, { timeout: 3000 })).toMatchObject({
+    structuredContent: { schemaVersion: 1, tab: 'avatar' },
+  });
+}
 
 async function waitForHttpPort(readStderr: () => string): Promise<number> {
   let port = 0;
@@ -64,12 +79,11 @@ async function expectPortReleased(port: number): Promise<void> {
 
 it('connects the installed v2 StdioClientTransport to the built CLI', async () => {
   const client = new Client({ name: 'stdio-client-test', version: '1.0.0' });
-  const transport = new StdioClientTransport({ command: process.execPath, args: [...args, '--no-oscquery'], env, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [...args, '--no-oscquery'], env, stderr: 'pipe', cwd: await tempDirectory() });
   onTestFinished(() => client.close());
   await client.connect(transport, { timeout: 3000 });
   expect(client.getServerVersion()).toMatchObject({ name: 'vrchat-mcp-osc', version: packageVersion });
-  expect((await client.listTools()).tools).toHaveLength(17);
-  expect((await client.listResources()).resources).toHaveLength(5);
+  await expectBundledPanel(client);
 });
 
 it('serves initialize, tools/list and resources/list and exits zero within two seconds of stdin EOF', async () => {
@@ -118,10 +132,10 @@ it('serves initialize, tools/list and resources/list and exits zero within two s
   })).toMatchObject({ serverInfo: { name: 'vrchat-mcp-osc', version: packageVersion } });
   send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   const tools = await request(2, 'tools/list');
-  expect(tools.tools).toHaveLength(17);
+  expect(tools.tools).toHaveLength(19);
   expect(tools.tools).toContainEqual(expect.objectContaining({ name: 'get_connection_status' }));
   const resources = await request(3, 'resources/list');
-  expect(resources.resources).toHaveLength(5);
+  expect(resources.resources).toHaveLength(6);
   expect(resources.resources).toContainEqual(expect.objectContaining({ uri: 'vrchat://status' }));
   // Ensure EOF exercises the shutdown of a started OSC/OSCQuery runtime.
   await expect.poll(() => stderr, { timeout: 3000 }).toContain('VRChat OSC is listening');
@@ -142,7 +156,9 @@ it('serves initialize, tools/list and resources/list and exits zero within two s
 });
 
 it('serves authenticated HTTP from the built CLI and releases its port within two seconds of SIGTERM', async () => {
-  const child = spawn(process.execPath, [bundle, ...httpArgs], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  const child = spawn(process.execPath, [bundle, ...httpArgs], {
+    env, cwd: await tempDirectory(), stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
+  });
   const closed = once(child, 'close');
   void closed.catch(() => {});
   onTestFinished(async () => {
@@ -166,8 +182,7 @@ it('serves authenticated HTTP from the built CLI and releases its port within tw
   const transport = new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers } });
   try {
     await client.connect(transport, { timeout: 3000 });
-    expect((await client.listTools(undefined, { timeout: 3000 })).tools).toHaveLength(17);
-    expect((await client.listResources(undefined, { timeout: 3000 })).resources).toHaveLength(5);
+    await expectBundledPanel(client);
   } finally {
     await client.close();
   }

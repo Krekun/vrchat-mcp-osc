@@ -6,6 +6,7 @@ import { InputController } from '../state/input-controller.js';
 import { ChatboxLimiter } from '../state/chatbox-limiter.js';
 import { VrcState } from '../state/vrc-state.js';
 import { logger } from '../utils/logger.js';
+import { registerMcpApp } from './app.js';
 import { registerResources } from './resources.js';
 import { registerTools } from './tools/index.js';
 
@@ -30,6 +31,7 @@ export class VrchatMcpServer {
     const mcp = new McpServer({ name: 'vrchat-mcp-osc', version: serverVersion });
     registerTools(mcp, this.config, this.state, this.input, this.chatbox);
     registerResources(mcp, this.state);
+    if (!this.config.noMcpApp) registerMcpApp(mcp, this.config, this.state);
     mcp.server.onerror = () => logger.debug('MCP protocol error');
     return mcp;
   }

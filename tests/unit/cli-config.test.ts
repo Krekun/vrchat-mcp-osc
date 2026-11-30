@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { isLoopbackHost, parseCliArgs } from '../../src/config/cli.js';
 
 describe('CLI configuration', () => {
+  it('enables the panel by default and accepts the opt-out and the HTML override from CLI or environment', () => {
+    expect(parseCliArgs([], {}).noMcpApp).toBe(false);
+    const env = { VRCHAT_MCP_NO_MCP_APP: 'true', VRCHAT_MCP_APP_HTML: 'env.html' };
+    expect(parseCliArgs([], env)).toMatchObject({ noMcpApp: true, appHtml: 'env.html' });
+    expect(parseCliArgs(['--no-mcp-app', '--app-html', 'ui copy.html'], { ...env, VRCHAT_MCP_NO_MCP_APP: 'false' }))
+      .toMatchObject({ noMcpApp: true, appHtml: 'ui copy.html' });
+    expect(() => parseCliArgs(['--app-html='], {})).toThrow(/appHtml/);
+  });
+
   it('uses explicit arguments before environment values and uses OSCQuery-dependent defaults', () => {
     expect(parseCliArgs([], {})).toMatchObject({
       transport: 'stdio', httpHost: '127.0.0.1', httpPort: 3333, oscSendPort: 9000, oscReceivePort: 9001,

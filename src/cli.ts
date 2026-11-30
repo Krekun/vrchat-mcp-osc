@@ -22,6 +22,8 @@ const help = `Usage: vrchat-mcp-osc [options]
   --vrc-user-id <usr_...>
   --no-local-config
   --osc-config-dir <path>
+  --no-mcp-app
+  --app-html <path>
   --allow-raw-osc
   --raw-osc-prefixes <csv>
   --chatbox-draft-by-default
