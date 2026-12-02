@@ -5,14 +5,23 @@ import type { RunTool } from '../App';
 const buttons = [['Jump', 'Jump'], ['Voice', 'Voice'], ['Run', 'Run'], ['QuickMenuToggleLeft', 'Left quick menu'],
   ['QuickMenuToggleRight', 'Right quick menu'], ['AFKToggle', 'Toggle AFK']] as const;
 
-export function initialChatboxDeliveryMode(draftByDefault: boolean): 'draft' | 'send' {
+export function initialChatboxDeliveryMode(draftByDefault?: boolean): 'draft' | 'send' {
   return draftByDefault ? 'draft' : 'send';
+}
+
+export function chatboxSendImmediately(
+  mode: 'draft' | 'send',
+  draftByDefault: boolean | undefined,
+  modeTouched: boolean,
+): boolean | undefined {
+  if (!modeTouched && draftByDefault === undefined) return undefined;
+  return mode === 'send';
 }
 
 export function ChatboxTab({
   runTool,
   directTools,
-  draftByDefault = false,
+  draftByDefault,
 }: {
   runTool: RunTool;
   directTools: boolean;
@@ -107,7 +116,14 @@ export function ChatboxTab({
       </div>
       <button class="primary" disabled={sending || !message.trim() || invalid} onClick={async () => {
         setSending(true);
-        if (await runTool('send_chatbox_message', { message, send_immediately: mode === 'send', notification, truncate })) {
+        const sendImmediately = chatboxSendImmediately(mode, draftByDefault, modeTouched.current);
+        const args = {
+          message,
+          notification,
+          truncate,
+          ...(sendImmediately === undefined ? {} : { send_immediately: sendImmediately }),
+        };
+        if (await runTool('send_chatbox_message', args)) {
           setMessage(current => current === message ? '' : current);
           if (directToolsRef.current && typingSent.current) void syncTyping(false, true);
         }
