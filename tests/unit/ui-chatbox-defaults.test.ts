@@ -1,13 +1,21 @@
 import { describe, expect, it } from 'vitest';
 
 const chatboxTabModulePath = '../../ui/src/components/ChatboxTab.js';
-const { chatboxSendImmediately, initialChatboxDeliveryMode } = await import(chatboxTabModulePath) as {
+const { buildChatboxSendArgs, initialChatboxDeliveryMode } = await import(chatboxTabModulePath) as {
   initialChatboxDeliveryMode: (draftByDefault?: boolean) => 'draft' | 'send';
-  chatboxSendImmediately: (
-    mode: 'draft' | 'send',
-    draftByDefault: boolean | undefined,
-    modeTouched: boolean,
-  ) => boolean | undefined;
+  buildChatboxSendArgs: (params: {
+    message: string;
+    mode: 'draft' | 'send';
+    modeTouched: boolean;
+    draftByDefault?: boolean;
+    notification: boolean;
+    truncate: boolean;
+  }) => {
+    message: string;
+    send_immediately?: boolean;
+    notification: boolean;
+    truncate: boolean;
+  };
 };
 
 describe('initialChatboxDeliveryMode', () => {
@@ -21,21 +29,57 @@ describe('initialChatboxDeliveryMode', () => {
   });
 });
 
-describe('chatboxSendImmediately', () => {
-  it('omits send_immediately when draftByDefault is unresolved and mode was not touched', () => {
-    expect(chatboxSendImmediately('send', undefined, false)).toBeUndefined();
-    expect(chatboxSendImmediately('draft', undefined, false)).toBeUndefined();
+describe('buildChatboxSendArgs', () => {
+  it('omits send_immediately when draftByDefault is undefined and mode was not touched', () => {
+    const args = buildChatboxSendArgs({
+      message: 'hello',
+      mode: 'send',
+      modeTouched: false,
+      draftByDefault: undefined,
+      notification: true,
+      truncate: false,
+    });
+    expect(args).toEqual({ message: 'hello', notification: true, truncate: false });
+    expect('send_immediately' in args).toBe(false);
   });
 
-  it('respects explicit user selection even before draftByDefault arrives', () => {
-    expect(chatboxSendImmediately('draft', undefined, true)).toBe(false);
-    expect(chatboxSendImmediately('send', undefined, true)).toBe(true);
+  it('includes send_immediately when draftByDefault is resolved to true or false', () => {
+    expect(buildChatboxSendArgs({
+      message: 'hello',
+      mode: 'draft',
+      modeTouched: false,
+      draftByDefault: true,
+      notification: true,
+      truncate: false,
+    })).toEqual({ message: 'hello', send_immediately: false, notification: true, truncate: false });
+
+    expect(buildChatboxSendArgs({
+      message: 'hello',
+      mode: 'send',
+      modeTouched: false,
+      draftByDefault: false,
+      notification: false,
+      truncate: true,
+    })).toEqual({ message: 'hello', send_immediately: true, notification: false, truncate: true });
   });
 
-  it('passes explicit boolean once draftByDefault is resolved', () => {
-    expect(chatboxSendImmediately('draft', true, false)).toBe(false);
-    expect(chatboxSendImmediately('send', false, false)).toBe(true);
-    expect(chatboxSendImmediately('send', true, true)).toBe(true);
-    expect(chatboxSendImmediately('draft', false, true)).toBe(false);
+  it('includes send_immediately when user manually toggled mode even if draftByDefault is undefined', () => {
+    expect(buildChatboxSendArgs({
+      message: 'hello',
+      mode: 'draft',
+      modeTouched: true,
+      draftByDefault: undefined,
+      notification: true,
+      truncate: false,
+    })).toEqual({ message: 'hello', send_immediately: false, notification: true, truncate: false });
+
+    expect(buildChatboxSendArgs({
+      message: 'hello',
+      mode: 'send',
+      modeTouched: true,
+      draftByDefault: undefined,
+      notification: true,
+      truncate: false,
+    })).toEqual({ message: 'hello', send_immediately: true, notification: true, truncate: false });
   });
 });
