@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import type { CliConfig } from '../config/cli.js';
 import { OscQueryService } from '../osc/oscquery.js';
-import { OscUdpTransport } from '../osc/udp-transport.js';
+import { isAllowedOscSource, OscUdpTransport } from '../osc/udp-transport.js';
 import { InputController } from '../state/input-controller.js';
 import { ChatboxLimiter } from '../state/chatbox-limiter.js';
 import { VrcState } from '../state/vrc-state.js';
@@ -22,7 +22,12 @@ export class VrchatMcpServer {
   private stopping?: Promise<void>;
 
   constructor(private readonly config: CliConfig) {
-    this.udp = new OscUdpTransport(config, message => this.state.receive(message));
+    this.udp = new OscUdpTransport({
+      ...config,
+      // Packets from other LAN hosts could otherwise spoof avatar, camera and parameter state.
+      acceptSource: remote => isAllowedOscSource(remote.address, config.oscReceiveHost,
+        [config.oscSendHost, this.state.getStatus().vrcOscHost]),
+    }, message => this.state.receive(message));
     this.state = new VrcState(config, this.udp.send.bind(this.udp));
     this.input = new InputController(this.state.sendOsc.bind(this.state), () => this.state.pinOscSender());
   }

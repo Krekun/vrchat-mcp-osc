@@ -24,12 +24,36 @@ export async function startStdioTransport(createMcp: ServerFactory, onClose: () 
 interface HttpSession {
   mcp: McpServer;
   transport: NodeStreamableHTTPServerTransport;
+  createdAt: number;
   lastUsedAt: number;
   requests: number;
+  closing: boolean;
 }
 
+/** Resource limits for the HTTP transport. Overridable for tests only. */
+export interface HttpTransportLimits {
+  /** Initialized MCP sessions. */
+  maxSessions: number;
+  /** MCP server instances, including those still waiting for initialization. */
+  maxOpenSessions: number;
+  /** Concurrent /mcp requests, including open SSE streams. */
+  maxInFlightRequests: number;
+  /** Hard lifetime of a session, so long-lived streams cannot hold one forever. */
+  maxSessionLifetimeMs: number;
+  idleSessionMs: number;
+  reapIntervalMs: number;
+}
+
+export const defaultHttpTransportLimits: Readonly<HttpTransportLimits> = Object.freeze({
+  maxSessions: 32,
+  maxOpenSessions: 64,
+  maxInFlightRequests: 64,
+  maxSessionLifetimeMs: 4 * 60 * 60 * 1000,
+  idleSessionMs: 30 * 60 * 1000,
+  reapIntervalMs: 60_000,
+});
+
 const allowedMethods = ['POST', 'GET', 'DELETE'];
-const idleSessionMs = 30 * 60 * 1000;
 const digest = (token: string) => createHash('sha256').update(token).digest();
 
 function isLoopbackUrl(value: string): boolean {
@@ -44,14 +68,23 @@ function respond(response: ServerResponse, status: number, message: string, code
   response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code, message } }));
 }
 
-export async function startHttpTransport(config: CliConfig, createMcp: ServerFactory): Promise<TransportHandle & { port: number }> {
+export async function startHttpTransport(config: CliConfig, createMcp: ServerFactory,
+  limitOverrides: Partial<HttpTransportLimits> = {}): Promise<TransportHandle & { port: number }> {
   const loopback = isLoopbackHost(config.httpHost);
   if (!loopback && !config.httpToken) throw new Error('A Bearer token is required for a non-loopback HTTP host.');
+  const limits: HttpTransportLimits = { ...defaultHttpTransportLimits, ...limitOverrides };
   const token = config.httpToken ? digest(config.httpToken) : undefined;
   const origins = new Set(config.allowedOrigins);
   const sessions = new Map<string, HttpSession>();
   const open = new Set<HttpSession>();
+  let inFlightRequests = 0;
   let stopping: Promise<void> | undefined;
+
+  function closeSession(session: HttpSession, reason: string): void {
+    if (session.closing) return;
+    session.closing = true;
+    void session.mcp.close().catch(() => logger.debug('Could not close an HTTP MCP session', { reason }));
+  }
 
   async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const { method, headers } = request;
@@ -81,10 +114,22 @@ export async function startHttpTransport(config: CliConfig, createMcp: ServerFac
       response.setHeader('Allow', allowedMethods.join(', '));
       return respond(response, 405, 'Method not allowed.');
     }
+    if (inFlightRequests >= limits.maxInFlightRequests) {
+      response.setHeader('Retry-After', '1');
+      return respond(response, 429, 'Too many concurrent MCP requests.');
+    }
+    inFlightRequests++;
+    let released = false;
+    // 'close' fires once per response, whether it finished normally or the connection was dropped.
+    response.once('close', () => {
+      if (released) return;
+      released = true;
+      inFlightRequests--;
+    });
     const sessionId = headers['mcp-session-id'];
     if (sessionId !== undefined) {
       const session = typeof sessionId === 'string' ? sessions.get(sessionId) : undefined;
-      if (!session) return respond(response, 404, 'MCP session not found.', -32001);
+      if (!session || session.closing) return respond(response, 404, 'MCP session not found.', -32001);
       session.lastUsedAt = Date.now();
       session.requests++;
       response.once('close', () => {
@@ -95,6 +140,10 @@ export async function startHttpTransport(config: CliConfig, createMcp: ServerFac
       return;
     }
     if (method !== 'POST') return respond(response, 400, 'Mcp-Session-Id is required.');
+    if (sessions.size >= limits.maxSessions || open.size >= limits.maxOpenSessions) {
+      response.setHeader('Retry-After', '60');
+      return respond(response, 503, 'Too many MCP sessions.');
+    }
 
     const mcp = createMcp();
     const transport = new NodeStreamableHTTPServerTransport({
@@ -102,7 +151,8 @@ export async function startHttpTransport(config: CliConfig, createMcp: ServerFac
       onsessioninitialized: id => { sessions.set(id, session); },
       onsessionclosed: id => { sessions.delete(id); },
     });
-    const session: HttpSession = { mcp, transport, lastUsedAt: Date.now(), requests: 0 };
+    const now = Date.now();
+    const session: HttpSession = { mcp, transport, createdAt: now, lastUsedAt: now, requests: 0, closing: false };
     open.add(session);
     mcp.server.onclose = () => {
       open.delete(session);
@@ -133,13 +183,14 @@ export async function startHttpTransport(config: CliConfig, createMcp: ServerFac
   const address = http.address();
   if (!address || typeof address === 'string') throw new Error('Could not determine the MCP HTTP port.');
   const timer = setInterval(() => {
-    const cutoff = Date.now() - idleSessionMs;
+    const now = Date.now();
+    const cutoff = now - limits.idleSessionMs;
     for (const session of sessions.values()) {
-      if (session.lastUsedAt < cutoff && !session.requests) {
-        void session.mcp.close().catch(() => logger.debug('Could not close an idle HTTP MCP session'));
-      }
+      if (session.lastUsedAt < cutoff && !session.requests) closeSession(session, 'idle');
+      // Open requests (such as SSE streams) do not extend a session past its hard lifetime.
+      else if (now - session.createdAt >= limits.maxSessionLifetimeMs) closeSession(session, 'lifetime');
     }
-  }, 60_000);
+  }, limits.reapIntervalMs);
   timer.unref();
 
   async function close(): Promise<void> {

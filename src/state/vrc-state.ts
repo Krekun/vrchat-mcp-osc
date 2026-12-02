@@ -38,6 +38,17 @@ interface RecentOsc {
 }
 
 type StateEvent = { kind: 'avatar'; id: string } | { kind: 'parameter'; name: string; value: OscValue };
+type StateListener = (event: StateEvent) => void;
+type WaitKey = { kind: 'avatar' } | { kind: 'parameter'; name: string };
+
+/** Distinct avatar parameters kept per avatar; new names beyond this are ignored. */
+export const maxParameters = 2048;
+/** Distinct camera and dolly addresses kept; new addresses beyond this are ignored. */
+export const maxCameraEntries = 256;
+/** Largest string or blob (as base64) stored from an incoming OSC packet, in UTF-8 bytes. */
+export const maxScalarBytes = 16 * 1024;
+/** Concurrent echo and avatar-change waits. */
+export const maxPendingWaits = 128;
 
 function valueOf(arg: OscTypedArg): OscScalar {
   switch (arg.type) {
@@ -47,6 +58,22 @@ function valueOf(arg: OscTypedArg): OscScalar {
     case 'f': return Number.isFinite(arg.value) ? arg.value : null;
     default: return arg.value;
   }
+}
+
+// Like valueOf, but drops oversized strings and blobs before they are stored or encoded.
+function receivedValueOf(arg: OscTypedArg): OscScalar {
+  if (arg.type === 'b') return Math.ceil(arg.value.length / 3) * 4 > maxScalarBytes ? null : valueOf(arg);
+  const value = valueOf(arg);
+  if (typeof value === 'string' && value.length * 3 > maxScalarBytes &&
+    Buffer.byteLength(value, 'utf8') > maxScalarBytes) return null;
+  return value;
+}
+
+// Adds new keys only while the map is below its limit; existing keys can always be updated.
+function setCapped<K, V>(map: Map<K, V>, key: K, value: V, limit: number): boolean {
+  if (map.size >= limit && !map.has(key)) return false;
+  map.set(key, value);
+  return true;
 }
 
 function numericArg(value: number, int: boolean): OscTypedArg {
@@ -114,7 +141,9 @@ export class VrcState {
   private readonly recent = new Array<RecentOsc>(recentCapacity);
   private recentIndex = 0;
   private recentCount = 0;
-  private readonly listeners = new Set<(event: StateEvent) => void>();
+  private readonly avatarListeners = new Set<StateListener>();
+  private readonly parameterListeners = new Map<string, Set<StateListener>>();
+  private pendingWaits = 0;
   private readonly lifetime = new AbortController();
   private refreshAbort?: AbortController;
   private refresh?: Promise<void>;
@@ -149,7 +178,12 @@ export class VrcState {
   setOscQueryHttpPort(port: number): void { this.status.oscqueryHttpPort = port; }
 
   setOscQueryPeer(peer: OscQueryPeer | null): Promise<void> {
-    if (!peer || peer.baseUrl !== this.peer?.baseUrl) this.cameraRanges.clear();
+    if (!peer || peer.baseUrl !== this.peer?.baseUrl) {
+      // Camera state from a previous VRChat instance must not leak into the new one.
+      this.liveCamera.clear();
+      this.cameraState.clear();
+      this.cameraRanges.clear();
+    }
     this.peer = peer ?? undefined;
     this.status.oscqueryConnected = Boolean(peer);
     this.status.oscqueryBaseUrl = peer?.baseUrl ?? null;
@@ -170,7 +204,7 @@ export class VrcState {
   receive(message: OscMessage): void {
     if (this.lifetime.signal.aborted) return;
     const { address, args } = message;
-    const values = args.map(valueOf);
+    const values = args.map(receivedValueOf);
     const value: OscValue = values.length > 1 ? values : values[0] ?? null;
     const receivedAt = new Date().toISOString();
     this.status.lastReceivedAt = receivedAt;
@@ -194,14 +228,18 @@ export class VrcState {
     if (name) {
       const previous = this.avatar.parameters.get(name);
       const type = parameterType(args[0]?.type);
-      this.liveParameters.set(name, { value, type });
-      this.avatar.parameters.set(name, previous ? { ...previous, value, type: previous.type === 'Unknown' ? type : previous.type } :
-        { name, address, type, value, writable: true, range: null });
-      this.publish({ kind: 'parameter', name, value });
+      // Ignore new names once the avatar is at capacity, so a flood of random addresses cannot grow memory.
+      const known = previous !== undefined;
+      if (known || (this.avatar.parameters.size < maxParameters && this.liveParameters.size < maxParameters)) {
+        setCapped(this.liveParameters, name, { value, type }, maxParameters);
+        this.avatar.parameters.set(name, previous ? { ...previous, value, type: previous.type === 'Unknown' ? type : previous.type } :
+          { name, address, type, value, writable: true, range: null });
+        this.publish({ kind: 'parameter', name, value });
+      }
     }
     if (isCameraAddress(address)) {
-      this.liveCamera.set(address, value);
-      this.cameraState.set(address, value);
+      setCapped(this.liveCamera, address, value, maxCameraEntries);
+      setCapped(this.cameraState, address, value, maxCameraEntries);
     }
   }
 
@@ -311,8 +349,8 @@ export class VrcState {
     this.applyParameters();
     this.cameraRanges.clear();
     for (const [address, parameter] of snapshot.cameraParameters) {
-      if (!this.liveCamera.has(address)) this.cameraState.set(address, parameter.value);
-      this.cameraRanges.set(address, parameter.range);
+      if (!this.liveCamera.has(address)) setCapped(this.cameraState, address, parameter.value, maxCameraEntries);
+      setCapped(this.cameraRanges, address, parameter.range, maxCameraEntries);
     }
     this.resolveName();
   }
@@ -327,18 +365,18 @@ export class VrcState {
       const endpoint = item.input ?? item.output;
       if (item.input) confirmedLocalInputs.add(item.name);
       if (item.output) outputNames.set(item.output.address, item.name);
-      if (endpoint) parameters.set(item.name, {
+      if (endpoint) setCapped(parameters, item.name, {
         name: item.name, address: endpoint.address, type: parameterType(endpoint.type), value: null,
         writable: Boolean(item.input), range: null,
-      });
+      }, maxParameters);
     }
-    for (const [name, parameter] of this.queryParameters) parameters.set(name, {
+    for (const [name, parameter] of this.queryParameters) setCapped(parameters, name, {
       ...parameter, type: parameter.type === 'Unknown' ? parameters.get(name)?.type ?? 'Unknown' : parameter.type,
-    });
+    }, maxParameters);
     for (const [name, live] of this.liveParameters) {
       const previous = parameters.get(name);
-      parameters.set(name, previous ? { ...previous, value: live.value, type: previous.type === 'Unknown' ? live.type : previous.type } :
-        { name, address: avatarParameterPrefix + name, type: live.type, value: live.value, writable: true, range: null });
+      setCapped(parameters, name, previous ? { ...previous, value: live.value, type: previous.type === 'Unknown' ? live.type : previous.type } :
+        { name, address: avatarParameterPrefix + name, type: live.type, value: live.value, writable: true, range: null }, maxParameters);
     }
     this.avatar.parameters = parameters;
     this.outputNames = outputNames;
@@ -346,16 +384,45 @@ export class VrcState {
   }
 
   private publish(event: StateEvent): void {
-    for (const listener of this.listeners) listener(event);
+    const listeners = event.kind === 'avatar' ? this.avatarListeners : this.parameterListeners.get(event.name);
+    if (!listeners) return;
+    for (const listener of Array.from(listeners)) listener(event);
   }
 
-  private waitFor<T>(match: (event: StateEvent) => T | undefined, timeoutMs: number, signal?: AbortSignal): Promise<T | null> {
+  private addListener(key: WaitKey, listener: StateListener): void {
+    if (key.kind === 'avatar') { this.avatarListeners.add(listener); return; }
+    let listeners = this.parameterListeners.get(key.name);
+    if (!listeners) this.parameterListeners.set(key.name, listeners = new Set());
+    listeners.add(listener);
+  }
+
+  private removeListener(key: WaitKey, listener: StateListener): void {
+    if (key.kind === 'avatar') { this.avatarListeners.delete(listener); return; }
+    const listeners = this.parameterListeners.get(key.name);
+    if (!listeners) return;
+    listeners.delete(listener);
+    if (!listeners.size) this.parameterListeners.delete(key.name);
+  }
+
+  /** Number of echo and avatar-change waits currently registered. */
+  getPendingWaitCount(): number { return this.pendingWaits; }
+
+  private waitFor<T>(key: WaitKey, match: (event: StateEvent) => T | undefined, timeoutMs: number,
+    signal?: AbortSignal): Promise<T | null> {
     const combined = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+    // Thrown synchronously so callers fail before sending anything.
+    if (this.pendingWaits >= maxPendingWaits) {
+      throw new Error(`Too many pending VRChat confirmations (limit ${maxPendingWaits}). Try again later.`);
+    }
     const promise = new Promise<T | null>((resolve, reject) => {
       combined.throwIfAborted();
+      let active = true;
       const cleanup = () => {
+        if (!active) return;
+        active = false;
+        this.pendingWaits--;
         clearTimeout(timer);
-        this.listeners.delete(listener);
+        this.removeListener(key, listener);
         combined.removeEventListener('abort', abort);
       };
       const abort = () => { cleanup(); reject(combined.reason); };
@@ -364,7 +431,8 @@ export class VrcState {
         if (value !== undefined) { cleanup(); resolve(value); }
       };
       const timer = setTimeout(() => { cleanup(); resolve(null); }, timeoutMs);
-      this.listeners.add(listener);
+      this.pendingWaits++;
+      this.addListener(key, listener);
       combined.addEventListener('abort', abort, { once: true });
     });
     // UDP send completion can arrive after cancellation of this wait.
@@ -373,7 +441,8 @@ export class VrcState {
   }
 
   waitForAvatarChange(avatarId: string, timeoutMs: number, signal?: AbortSignal): Promise<string | null> {
-    return this.waitFor(event => event.kind === 'avatar' && event.id === avatarId ? event.id : undefined, timeoutMs, signal);
+    return this.waitFor({ kind: 'avatar' }, event => event.kind === 'avatar' && event.id === avatarId ? event.id : undefined,
+      timeoutMs, signal);
   }
 
   /** Describes the avatar tree currently loaded, for telling a real load apart from a bare ID echo. */
@@ -409,7 +478,8 @@ export class VrcState {
   }
 
   waitForParameterValue(name: string, timeoutMs: number, signal?: AbortSignal): Promise<OscValue> {
-    return this.waitFor(event => event.kind === 'parameter' && event.name === name ? event.value : undefined, timeoutMs, signal);
+    return this.waitFor({ kind: 'parameter', name }, event => event.kind === 'parameter' && event.name === name ? event.value : undefined,
+      timeoutMs, signal);
   }
 
   async setAvatarParameter(name: string, rawValue: string | number | boolean,
@@ -429,7 +499,7 @@ export class VrcState {
     const owner = this.avatar;
     const controller = new AbortController();
     const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    const echo = confirmTimeoutMs > 0 ? this.waitFor(event => event.kind === 'parameter' && event.name === name &&
+    const echo = confirmTimeoutMs > 0 ? this.waitFor({ kind: 'parameter', name }, event => event.kind === 'parameter' && event.name === name &&
       this.avatar === owner && matchesEcho(event.value, value) ? true : undefined, confirmTimeoutMs, combined) : undefined;
     try {
       const bytes = await this.sendOsc(address, [arg]);

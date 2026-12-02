@@ -1,4 +1,6 @@
 import { createSocket, type RemoteInfo, type Socket } from 'node:dgram';
+import { isIP } from 'node:net';
+import { isLoopbackHost } from '../config/cli.js';
 import { decodeOscPacket, encodeOscMessage, type OscMessage, type OscTypedArg } from './codec.js';
 import { logger } from '../utils/logger.js';
 
@@ -9,6 +11,22 @@ export interface OscUdpOptions {
   oscSendPort: number;
   /** Use an OS-assigned port when the receive port cannot be bound. */
   oscReceivePortFallback?: boolean;
+  /** Decides whether a datagram from this source may be processed. Defaults to accepting every source. */
+  acceptSource?: (remote: RemoteInfo) => boolean;
+}
+
+const isIpv4Loopback = (address: string) => isIP(address) === 4 && address.startsWith('127.');
+
+/**
+ * Decides whether an incoming OSC datagram comes from a trusted VRChat host. Only the source IP is
+ * checked: VRChat sends from ephemeral ports, so the source port cannot be pinned.
+ * - Loopback receive host: only IPv4 loopback sources.
+ * - Non-loopback receive host: IPv4 loopback, or one of the known VRChat hosts (when IPv4).
+ */
+export function isAllowedOscSource(address: string, receiveHost: string, trustedHosts: readonly string[]): boolean {
+  if (isIpv4Loopback(address)) return true;
+  if (isLoopbackHost(receiveHost)) return false;
+  return trustedHosts.some(host => isIP(host) === 4 && host === address);
 }
 
 export class OscUdpTransport {
@@ -49,6 +67,10 @@ export class OscUdpTransport {
     socket.on('error', () => logger.warn('OSC UDP socket error'));
     socket.on('message', (packet, remote) => {
       try {
+        if (this.options.acceptSource && !this.options.acceptSource(remote)) {
+          logger.debug('Dropped an OSC packet from an untrusted source', { bytes: packet.length });
+          return;
+        }
         for (const message of decodeOscPacket(packet)) this.onMessage(message, remote);
       } catch {
         logger.debug('Could not process incoming OSC packet', { bytes: packet.length });
