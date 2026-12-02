@@ -358,7 +358,7 @@ export function ControlPanel({ app }: { app: App }) {
           setOffset={setOffset} setSearch={value => { setOffset(0); setSearch(value); }}
           setWritableOnly={value => { setOffset(0); setWritableOnly(value); }} />}
         {tab === 'camera' && <CameraTab camera={state?.camera ?? opened?.camera} cameraRanges={state?.cameraRanges ?? opened?.cameraRanges} runTool={runTool} />}
-        {tab === 'chatbox' && <ChatboxTab runTool={runTool} directTools={toolsAvailable} />}
+        {tab === 'chatbox' && <ChatboxTab runTool={runTool} directTools={toolsAvailable} draftByDefault={data?.status.chatboxDraftByDefault ?? false} />}
         {tab === 'status' && <StatusTab status={data?.status} recent={state?.recentOsc} />}
       </fieldset>
     </section>
