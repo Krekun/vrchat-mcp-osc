@@ -49,7 +49,7 @@ export class VrchatMcpServer {
     if (!this.config.noOscQuery) {
       const query = this.query = new OscQueryService({
         listenHost: this.config.oscReceiveHost, udpPort: port, httpPort: this.config.oscqueryHttpPort,
-        oscSendPort: this.config.oscSendPort,
+        oscSendPort: this.config.oscSendPort, allowLan: this.config.allowLanOscQuery,
       }, peer => { void this.state.setOscQueryPeer(peer); });
       const queryPort = await query.start();
       if (!this.stopping) this.state.setOscQueryHttpPort(queryPort);

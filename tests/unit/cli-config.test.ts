@@ -56,6 +56,16 @@ describe('CLI configuration', () => {
     },
   );
 
+  it('keeps LAN OSCQuery discovery opt-in through the flag or environment', () => {
+    expect(parseCliArgs([], {}).allowLanOscQuery).toBe(false);
+    expect(parseCliArgs(['--allow-lan-oscquery'], {}).allowLanOscQuery).toBe(true);
+    expect(parseCliArgs([], { VRCHAT_MCP_ALLOW_LAN_OSCQUERY: 'true' }).allowLanOscQuery).toBe(true);
+    expect(parseCliArgs([], { VRCHAT_MCP_ALLOW_LAN_OSCQUERY: 'false' }).allowLanOscQuery).toBe(false);
+    expect(parseCliArgs(['--allow-lan-oscquery'], { VRCHAT_MCP_ALLOW_LAN_OSCQUERY: 'false' }).allowLanOscQuery).toBe(true);
+    expect(() => parseCliArgs([], { VRCHAT_MCP_ALLOW_LAN_OSCQUERY: 'maybe' })).toThrow(/allowLanOscQuery/);
+    expect(() => parseCliArgs(['--allow-lan-oscquery=yes'], {})).toThrow(/Invalid command-line options/);
+  });
+
   it('requires a valid Bearer token for non-loopback HTTP', () => {
     for (const host of ['localhost', '127.0.0.2', '::1', '[::1]']) expect(isLoopbackHost(host)).toBe(true);
     for (const host of ['0.0.0.0', '127.1', '127.0.0.1.evil.test']) expect(isLoopbackHost(host)).toBe(false);
