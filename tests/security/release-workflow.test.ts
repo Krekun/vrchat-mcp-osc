@@ -190,6 +190,26 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function extractTopLevelSection(workflowYaml: string, key: string): string {
+  const match = workflowYaml.match(
+    new RegExp(`(?:^|\\r?\\n)${escapeRegExp(key)}:\\s*\\r?\\n([\\s\\S]*?)(?=\\r?\\n[A-Za-z0-9_-]+:|$)`),
+  );
+  if (!match?.[1]) {
+    throw new Error(`Top-level section "${key}" not found in release workflow`);
+  }
+  return match[1];
+}
+
+function extractJobSection(workflowYaml: string, jobName: string): string {
+  const match = workflowYaml.match(
+    new RegExp(`(?:^|\\r?\\n)  ${escapeRegExp(jobName)}:\\s*\\r?\\n([\\s\\S]*?)(?=\\r?\\n  [A-Za-z0-9_-]+:|$)`),
+  );
+  if (!match?.[1]) {
+    throw new Error(`Job "${jobName}" not found in release workflow`);
+  }
+  return match[1];
+}
+
 describe('SEC-11: release workflow publish conditions', () => {
   const workflowPath = resolve(import.meta.dirname, '../../.github/workflows/release.yml');
   const workflowYaml = readFileSync(workflowPath, 'utf8');
@@ -267,5 +287,51 @@ describe('SEC-11: release workflow publish conditions', () => {
       npmPublish: false,
       ghRelease: false,
     });
+  });
+});
+
+describe('SEC-12: release workflow least-privilege & artifact promotion', () => {
+  const workflowPath = resolve(import.meta.dirname, '../../.github/workflows/release.yml');
+  const workflowYaml = readFileSync(workflowPath, 'utf8');
+
+  it('sets top-level permissions to read-only contents: read', () => {
+    const topPermissions = extractTopLevelSection(workflowYaml, 'permissions');
+    expect(topPermissions).toMatch(/^\s*contents:\s*read\s*$/m);
+    expect(topPermissions).not.toMatch(/contents:\s*write/);
+    expect(topPermissions).not.toMatch(/id-token:\s*write/);
+  });
+
+  it('runs verify read-only, packs into dist-pack, and uploads npm-package artifact', () => {
+    const verifyJob = extractJobSection(workflowYaml, 'verify');
+    expect(verifyJob).not.toMatch(/permissions:/);
+    expect(verifyJob).not.toMatch(/contents:\s*write/);
+    expect(verifyJob).not.toMatch(/id-token:\s*write/);
+    expect(verifyJob).toContain('mkdir -p dist-pack && npm pack --pack-destination dist-pack');
+    expect(verifyJob).toContain('actions/upload-artifact@v4');
+    expect(verifyJob).toMatch(/name:\s*npm-package/);
+    expect(verifyJob).toMatch(/path:\s*dist-pack\/\*\.tgz/);
+    expect(verifyJob).toMatch(/retention-days:\s*1/);
+  });
+
+  it('grants write permissions only to publish, downloads npm-package, pins npm@11, and publishes dist-pack/*.tgz without rebuilding', () => {
+    const publishJob = extractJobSection(workflowYaml, 'publish');
+    expect(publishJob).toMatch(/^\s*permissions:/m);
+    expect(publishJob).toMatch(/contents:\s*write/);
+    expect(publishJob).toMatch(/id-token:\s*write/);
+
+    expect(publishJob).toContain('actions/download-artifact@v4');
+    expect(publishJob).toMatch(/name:\s*npm-package/);
+    expect(publishJob).toMatch(/path:\s*dist-pack/);
+
+    expect(publishJob).not.toContain('actions/checkout');
+    expect(publishJob).not.toContain('pnpm/action-setup');
+    expect(publishJob).not.toContain('pnpm install');
+    expect(publishJob).not.toContain('pnpm run build');
+    expect(publishJob).not.toContain('npm@latest');
+
+    expect(publishJob).toContain('npm install -g npm@11');
+    expect(publishJob).toContain('npm publish dist-pack/*.tgz --dry-run --access public');
+    expect(publishJob).toContain('npm publish dist-pack/*.tgz --access public');
+    expect(publishJob).toContain('--repo "${{ github.repository }}"');
   });
 });
