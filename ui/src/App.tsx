@@ -226,7 +226,7 @@ export function ControlPanel({ app }: { app: App }) {
       try {
         // The queue keeps the slider debounce, so dragging sends one message rather than dozens.
         const result = await queue.run(() => app.sendMessage({ role: 'user', content: [{ type: 'text', text: toolRequestMessage(name, args) }] }),
-          { key: options?.key, emergency });
+          { key: options?.key, emergency, input: name === 'trigger_input_button' });
         if (result.isError) throw new Error('The host rejected the message.');
         if (active.current) setAction({ text: emergency ? 'Asked Claude to stop all inputs.' : 'Sent to Claude.' });
         return active.current;
@@ -275,6 +275,7 @@ export function ControlPanel({ app }: { app: App }) {
   }
 
   function reloadLocal() {
+    if (!toolsAvailable) return;
     const request = { ...currentQuery.current, includeLocalAvatars: true };
     void refresh({ ...request, reloadLocalAvatars: true }).then(() => {
       if (active.current) setShowLocal(true);
@@ -325,7 +326,7 @@ export function ControlPanel({ app }: { app: App }) {
         </div>
       </div>
       <button class="danger stop" disabled={!actionsAvailable || stopping} onClick={() => void runTool('stop_all_inputs')}>
-        {stopping ? 'Stopping…' : 'Stop All Inputs'}
+        {mode === 'chat' ? (stopping ? 'Requesting Stop…' : 'Request Stop Inputs') : (stopping ? 'Stopping…' : 'Stop All Inputs')}
       </button>
     </header>
     <div class="toolbar">
@@ -361,8 +362,8 @@ export function ControlPanel({ app }: { app: App }) {
     <section class="tab-content" id="tab-content" role="tabpanel" aria-labelledby={`tab-${tab}`}>
       <fieldset class="tab-fields" disabled={!actionsAvailable || stopping}>
         {tab === 'avatar' && <AvatarTab state={avatarState} avatar={data?.avatar} search={search} writableOnly={writableOnly} offset={offset}
-          limit={pageSize} loading={loading} runTool={runTool} refresh={() => void refresh().catch(() => {})} reloadLocal={reloadLocal}
-          setOffset={setOffset} setSearch={value => { setOffset(0); setSearch(value); }}
+          limit={pageSize} loading={loading} directTools={toolsAvailable} runTool={runTool} refresh={() => void refresh().catch(() => {})}
+          reloadLocal={reloadLocal} setOffset={setOffset} setSearch={value => { setOffset(0); setSearch(value); }}
           setWritableOnly={value => { setOffset(0); setWritableOnly(value); }} />}
         {tab === 'camera' && <CameraTab camera={camera} cameraRanges={cameraRanges} runTool={runTool} />}
         {tab === 'chatbox' && <ChatboxTab runTool={runTool} directTools={toolsAvailable} draftByDefault={data?.status.chatboxDraftByDefault} />}

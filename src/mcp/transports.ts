@@ -54,6 +54,7 @@ export const defaultHttpTransportLimits: Readonly<HttpTransportLimits> = Object.
 });
 
 const allowedMethods = ['POST', 'GET', 'DELETE'];
+const corsAllowHeaders = 'Content-Type, Authorization, Mcp-Session-Id, Last-Event-ID, MCP-Protocol-Version';
 const digest = (token: string) => createHash('sha256').update(token).digest();
 
 function isLoopbackUrl(value: string): boolean {
@@ -95,6 +96,26 @@ export async function startHttpTransport(config: CliConfig, createMcp: ServerFac
     if (loopback && (!headers.host || !isLoopbackAuthority(headers.host))) {
       return respond(response, 403, 'Host is not allowed.');
     }
+    if (origin !== undefined) {
+      response.setHeader('Access-Control-Allow-Origin', origin);
+      response.setHeader('Vary', 'Origin');
+      response.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+    }
+    const path = (request.url ?? '/').split('?', 1)[0];
+    if (method === 'OPTIONS' && (path === '/mcp' || path === '/health')) {
+      const methods = path === '/mcp' ? allowedMethods : ['GET'];
+      if (origin === undefined) {
+        response.setHeader('Allow', methods.join(', '));
+        return respond(response, 405, 'Method not allowed.');
+      }
+      if (stopping) return respond(response, 503, 'Server is shutting down.');
+      response.setHeader('Access-Control-Allow-Methods', [...methods, 'OPTIONS'].join(', '));
+      response.setHeader('Access-Control-Allow-Headers', corsAllowHeaders);
+      response.setHeader('Access-Control-Max-Age', '600');
+      response.writeHead(204);
+      response.end();
+      return;
+    }
     if (token) {
       const supplied = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/i.exec(headers.authorization ?? '')?.[1] ?? '';
       if (!timingSafeEqual(token, digest(supplied))) {
@@ -103,7 +124,6 @@ export async function startHttpTransport(config: CliConfig, createMcp: ServerFac
       }
     }
     if (stopping) return respond(response, 503, 'Server is shutting down.');
-    const path = (request.url ?? '/').split('?', 1)[0];
     if (path === '/health' && method === 'GET') {
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end('{"status":"ok"}');

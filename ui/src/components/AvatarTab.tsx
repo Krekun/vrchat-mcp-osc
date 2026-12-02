@@ -7,6 +7,15 @@ import { NumericControl } from './NumericControl';
 const emotes = ['Clear', 'Wave', 'Clap', 'Point', 'Cheer', 'Dance', 'Backflip', 'Sadness', 'Die'];
 type Parameter = PanelState['parameters'][number];
 
+export function filterCachedParameters<T extends { name: string; writable: boolean }>(
+  parameters: readonly T[],
+  search: string,
+  writableOnly: boolean,
+): T[] {
+  const needle = search.toLowerCase();
+  return parameters.filter(({ name, writable }) => (!writableOnly || writable) && name.toLowerCase().includes(needle));
+}
+
 function bounds(range: Parameter['range'], type: 'Int' | 'Float') {
   const defaults = type === 'Int' ? [-2147483648, 2147483647] as const : [-1, 1] as const;
   const advertised = range?.[0];
@@ -59,6 +68,7 @@ interface Props {
   offset: number;
   limit: number;
   loading: boolean;
+  directTools?: boolean;
   setSearch(value: string): void;
   setWritableOnly(value: boolean): void;
   setOffset(value: number): void;
@@ -68,17 +78,27 @@ interface Props {
 }
 
 export function AvatarTab(props: Props) {
-  const { state, avatar, search, writableOnly, offset, limit, loading, setSearch, setWritableOnly, setOffset, reloadLocal, refresh, runTool } = props;
+  const {
+    state, avatar, search, writableOnly, offset, limit, loading, directTools = true,
+    setSearch, setWritableOnly, setOffset, reloadLocal, refresh, runTool,
+  } = props;
   const [selected, setSelected] = useState('');
   const [changing, setChanging] = useState(false);
   const local = state?.localAvatars?.find(item => item.id === selected);
+  const cachedParameters = state?.parameters ?? [];
+  const visibleParameters = directTools ? cachedParameters : filterCachedParameters(cachedParameters, search, writableOnly);
   const total = state?.total ?? 0;
+  const paginationLabel = directTools
+    ? (total && offset < total ? `${offset + 1}–${Math.min(offset + limit, total)} of ${total}` : `${total} matches`)
+    : total > cachedParameters.length
+      ? `${visibleParameters.length} of ${cachedParameters.length} cached (${total} total)`
+      : `${visibleParameters.length} of ${cachedParameters.length} cached`;
   async function switchAvatar() {
     if (!local) return;
     setChanging(true);
     if (await runTool('change_avatar', { avatarId: local.id })) {
       setOffset(0);
-      refresh();
+      if (directTools) refresh();
     }
     setChanging(false);
   }
@@ -87,7 +107,11 @@ export function AvatarTab(props: Props) {
     <section class="group">
       <div class="section-heading">
         <h2>Local avatars</h2>
-        <button type="button" disabled={loading || changing} onClick={reloadLocal}>{state?.localAvatars ? 'Reload local avatars' : 'Load local avatars'}</button>
+        <button type="button" disabled={!directTools || loading || changing}
+          title={directTools ? undefined : 'Reloading local avatars requires direct tool access'}
+          onClick={() => { if (directTools) reloadLocal(); }}>
+          {state?.localAvatars ? 'Reload local avatars' : 'Load local avatars'}
+        </button>
       </div>
       {state?.localAvatars && (state.localAvatars.length ? <div class="row filters">
         <select aria-label="Local avatar" value={selected} disabled={changing} onChange={event => {
@@ -122,14 +146,16 @@ export function AvatarTab(props: Props) {
         <label class="check"><input type="checkbox" checked={writableOnly}
           onChange={event => setWritableOnly(event.currentTarget.checked)} /> Writable only</label>
       </div>
-      {state?.parameters.length ? <ul class="parameter-list">
-        {state.parameters.map(parameter => <ParameterRow key={`${state.avatarGeneration}:${parameter.name}`}
+      {state && visibleParameters.length ? <ul class="parameter-list">
+        {visibleParameters.map(parameter => <ParameterRow key={`${state.avatarGeneration}:${parameter.name}`}
           parameter={parameter} generation={state.avatarGeneration} runTool={runTool} />)}
       </ul> : <p class="hint">{loading ? 'Loading parameters…' : 'No parameters to display.'}</p>}
       <div class="pagination">
-        <button disabled={loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
-        <span>{total && offset < total ? `${offset + 1}–${Math.min(offset + limit, total)} of ${total}` : `${total} matches`}</span>
-        <button disabled={loading || offset + limit >= total} onClick={() => setOffset(offset + limit)}>Next</button>
+        <button type="button" disabled={!directTools || loading || offset === 0}
+          onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
+        <span>{paginationLabel}</span>
+        <button type="button" disabled={!directTools || loading || offset + limit >= total}
+          onClick={() => setOffset(offset + limit)}>Next</button>
       </div>
     </section>
   </>;
