@@ -1,8 +1,27 @@
 import { createServer, type Server } from 'node:http';
 import { isIP } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import Bonjour from 'bonjour-service';
+import { isLoopbackHost } from '../config/cli.js';
 import { logger } from '../utils/logger.js';
+
+/** Maximum accepted size of a `/?HOST_INFO` response body. */
+export const maxHostInfoBytes = 64 * 1024;
+/** Maximum accepted size of an OSCQuery tree (`/`) response body. */
+export const maxTreeBytes = 2 * 1024 * 1024;
+/** Maximum number of nodes (including the root) accepted in an OSCQuery tree. */
+export const maxTreeNodes = 4096;
+/** Maximum nesting depth (root is depth 0) accepted in an OSCQuery tree. */
+export const maxTreeDepth = 32;
+/** Maximum number of entries accepted in a node's VALUE array. */
+export const maxValueArrayLength = 64;
+/** Maximum number of entries accepted in a node's RANGE array. */
+export const maxRangeEntries = 16;
+/** Maximum UTF-8 byte length of a single OSC address (FULL_PATH or path derived from CONTENTS keys). */
+export const maxPathLength = 512;
+/** Maximum cumulative UTF-8 bytes of every queued or visited OSC address, bounding path amplification. */
+export const maxTotalPathBytes = 256 * 1024;
 
 export const avatarParameterPrefix = '/avatar/parameters/';
 export type OscScalar = boolean | number | string | null;
@@ -48,18 +67,66 @@ function readScalar(value: unknown): OscScalar {
   return null;
 }
 
+const finiteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+/**
+ * Reduces an OSCQuery RANGE entry to plain `{ MIN?, MAX?, VALS? }` with finite numeric bounds and
+ * at most `maxValueArrayLength` scalar VALS, so arbitrarily nested peer data is never retained.
+ */
+function sanitizeRangeEntry(value: unknown): Record<string, number | OscScalar[]> | null {
+  const entry = asRecord(value);
+  if (!entry) return null;
+  const result: Record<string, number | OscScalar[]> = {};
+  if (finiteNumber(entry.MIN)) result.MIN = entry.MIN;
+  if (finiteNumber(entry.MAX)) result.MAX = entry.MAX;
+  if (Array.isArray(entry.VALS)) {
+    if (entry.VALS.length > maxValueArrayLength) {
+      throw new Error(`OSCQuery RANGE VALS exceeded ${maxValueArrayLength} entries.`);
+    }
+    result.VALS = entry.VALS.map(readScalar);
+  }
+  return result;
+}
+
 export function parseOscQueryTree(rootNode: unknown): OscQuerySnapshot {
   if (!asRecord(rootNode)) throw new Error('Invalid OSCQuery root node.');
   const snapshot: OscQuerySnapshot = { avatarId: null, avatarName: null, parameters: new Map(), cameraParameters: new Map() };
-  const pending = [{ value: rootNode, path: '/' }];
+  const pending: { value: unknown; path: string; pathBytes: number; depth: number }[] =
+    [{ value: rootNode, path: '/', pathBytes: 1, depth: 0 }];
   const seen = new WeakSet<object>();
+  let nodeCount = 1;
+  // Every address is charged in UTF-8 bytes before it is built or queued, including addresses of
+  // malformed children, so the expanded paths can never outgrow the budget.
+  let totalPathBytes = 1;
+  const pathTooLong = () => new Error(`OSCQuery path exceeded ${maxPathLength} bytes.`);
+  const charge = (bytes: number) => {
+    totalPathBytes += bytes;
+    if (totalPathBytes > maxTotalPathBytes) throw new Error(`OSCQuery paths exceeded ${maxTotalPathBytes} bytes in total.`);
+  };
+  /** UTF-8 byte length, or Infinity once the string is certainly longer than maxPathLength. */
+  const utf8Bytes = (text: string) => text.length > maxPathLength ? Infinity : Buffer.byteLength(text, 'utf8');
   while (pending.length) {
     const entry = pending.pop();
     if (!entry) break;
     const node = asRecord(entry.value);
     if (!node || seen.has(node)) continue;
     seen.add(node);
-    const address = typeof node.FULL_PATH === 'string' && node.FULL_PATH.startsWith('/') ? node.FULL_PATH : entry.path;
+    if (Array.isArray(node.VALUE) && node.VALUE.length > maxValueArrayLength) {
+      throw new Error(`OSCQuery VALUE array exceeded ${maxValueArrayLength} entries.`);
+    }
+    if (Array.isArray(node.RANGE) && node.RANGE.length > maxRangeEntries) {
+      throw new Error(`OSCQuery RANGE array exceeded ${maxRangeEntries} entries.`);
+    }
+    let address = entry.path;
+    let addressBytes = entry.pathBytes;
+    if (typeof node.FULL_PATH === 'string' && node.FULL_PATH.startsWith('/')) {
+      const fullPathBytes = utf8Bytes(node.FULL_PATH);
+      if (fullPathBytes > maxPathLength) throw pathTooLong();
+      // The queued path was already charged; an override only costs what it adds beyond that.
+      if (fullPathBytes > addressBytes) charge(fullPathBytes - addressBytes);
+      address = node.FULL_PATH;
+      addressBytes = fullPathBytes;
+    }
     const values = Array.isArray(node.VALUE) ? node.VALUE.map(readScalar) : [];
     const first = values[0];
     if (address === '/avatar/change' && typeof first === 'string') snapshot.avatarId = first;
@@ -69,31 +136,107 @@ export function parseOscQueryTree(rootNode: unknown): OscQuerySnapshot {
       const oscType = typeof node.TYPE === 'string' ? node.TYPE.replace(/^,/, '') : null;
       const type = parameterType(oscType);
       const name = isAvatarParameter ? address.slice(avatarParameterPrefix.length) : address.slice(address.lastIndexOf('/') + 1);
-      const range: unknown[] | null = Array.isArray(node.RANGE) ? node.RANGE : null;
+      const range: unknown[] | null = Array.isArray(node.RANGE) ? node.RANGE.map(sanitizeRangeEntry) : null;
       const value = type === 'Bool' && (first === 0 || first === 1) ? Boolean(first) : values.length > 1 ? values : first ?? null;
       const parameter = { name, address, type, value, writable: node.ACCESS === 2 || node.ACCESS === 3, range };
       if (isAvatarParameter) snapshot.parameters.set(name, parameter);
       else snapshot.cameraParameters.set(address, { ...parameter, oscType });
     }
-    for (const [name, value] of Object.entries(asRecord(node.CONTENTS) ?? {})) {
-      pending.push({ value, path: `${address.replace(/\/$/, '')}/${name}` });
+    const contents = asRecord(node.CONTENTS);
+    if (!contents) continue;
+    const depth = entry.depth + 1;
+    const parentPath = address.endsWith('/') ? address.slice(0, -1) : address;
+    const parentBytes = address.endsWith('/') ? addressBytes - 1 : addressBytes;
+    for (const name in contents) {
+      if (!Object.hasOwn(contents, name)) continue;
+      if (depth > maxTreeDepth) throw new Error(`OSCQuery tree exceeded the maximum depth of ${maxTreeDepth}.`);
+      if (++nodeCount > maxTreeNodes) throw new Error(`OSCQuery tree exceeded ${maxTreeNodes} nodes.`);
+      const childBytes = parentBytes + 1 + utf8Bytes(name);
+      if (childBytes > maxPathLength) throw pathTooLong();
+      charge(childBytes);
+      pending.push({ value: contents[name], path: `${parentPath}/${name}`, pathBytes: childBytes, depth });
     }
   }
   return snapshot;
 }
 
-async function fetchJson(url: URL, signal?: AbortSignal): Promise<unknown> {
+const sizeError = () => new Error('OSCQuery response exceeded the maximum size.');
+
+/**
+ * Fetches and parses a JSON document from an OSCQuery peer, refusing bodies larger than `maxBytes`.
+ * The declared Content-Length is checked first, and the body is streamed so that an undeclared or
+ * lying length is cut off as soon as the limit is crossed.
+ */
+export async function fetchJson(url: URL, maxBytes = maxTreeBytes, signal?: AbortSignal): Promise<unknown> {
   const timeout = AbortSignal.timeout(1500);
   const response = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
   if (!response.ok) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(`OSCQuery returned HTTP ${response.status}.`);
   }
-  return response.json();
+  const declared = response.headers.get('content-length')?.trim();
+  if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw sizeError();
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = response.body?.getReader();
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw sizeError();
+      }
+      chunks.push(value);
+    }
+  }
+  return JSON.parse(new TextDecoder('utf-8').decode(Buffer.concat(chunks, total)));
 }
 
 export async function fetchOscQuerySnapshot(baseUrl: string | URL, signal?: AbortSignal): Promise<OscQuerySnapshot> {
-  return parseOscQueryTree(await fetchJson(new URL('/', baseUrl), signal));
+  return parseOscQueryTree(await fetchJson(new URL('/', baseUrl), maxTreeBytes, signal));
+}
+
+const isIpv4 = (value: unknown): value is string => typeof value === 'string' && isIP(value) === 4;
+
+/** True only for IPv4 literals in 127.0.0.0/8. Hostnames (including `localhost`) are never accepted. */
+export function isLoopbackIpv4(value: unknown): value is string {
+  return isIpv4(value) && isLoopbackHost(value);
+}
+
+/**
+ * True for IPv4 literals that may be probed when LAN OSCQuery discovery is enabled: private
+ * RFC 1918 ranges (10/8, 172.16/12, 192.168/16), carrier-grade NAT 100.64/10 and loopback 127/8.
+ * Public unicast, 0/8, link-local, multicast, reserved and broadcast addresses are rejected.
+ */
+export function isAllowedLanIpv4(value: unknown): value is string {
+  if (!isIpv4(value)) return false;
+  const [first = 0, second = 0] = value.split('.').map(Number);
+  return first === 10 || first === 127 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) ||
+    (first === 100 && second >= 64 && second <= 127);
+}
+
+const isValidPort = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
+
+/** A snapshot of this machine's interface addresses. */
+export function localInterfaceAddresses(): Set<string> {
+  return new Set(Object.values(networkInterfaces()).flatMap(entries => entries?.map(entry => entry.address) ?? []));
+}
+
+/**
+ * True when an mDNS packet's UDP source address (bonjour `referer`) is this machine: loopback or one
+ * of its own interface addresses. A missing referer is treated as local (bonjour sets it for every
+ * packet received from the network). Only local advertisements may lead to probes of loopback.
+ */
+export function isLocalOrigin(address: string | undefined, localAddresses = localInterfaceAddresses()): boolean {
+  return address === undefined || isLoopbackIpv4(address) || localAddresses.has(address);
 }
 
 const node = (path: string, access: number, contents?: Record<string, unknown>, type?: string) => ({
@@ -121,6 +264,12 @@ interface OscQueryOptions {
   udpPort: number;
   httpPort: number;
   oscSendPort: number;
+  /**
+   * Allow OSCQuery peers advertised on LAN IPv4 addresses. Off by default: only IPv4 loopback
+   * peers are probed and only a loopback OSC_IP is accepted, so mDNS on the local network cannot
+   * redirect HTTP probes or outgoing OSC traffic.
+   */
+  allowLan?: boolean;
 }
 
 interface DiscoveryBrowser {
@@ -232,19 +381,39 @@ export class OscQueryService {
         if (service.name.startsWith('VRChat-Client-')) services.set(service.fqdn, service);
       }
     }
+    const allowLan = this.options.allowLan === true;
+    const allowedHost = allowLan ? isAllowedLanIpv4 : isLoopbackIpv4;
+    const localAddresses = localInterfaceAddresses();
     for (const service of services.values()) {
       if (this.abort.signal.aborted) return;
-      const hosts = new Set([...(service.addresses ?? []), service.referer?.address, '127.0.0.1', service.host]);
+      if (!isValidPort(service.port)) continue;
+      // A remote mDNS advertisement must never steer HTTP probes at this machine's loopback services.
+      const localOrigin = isLocalOrigin(service.referer?.address, localAddresses);
+      // Only IPv4 literals are probed; advertised DNS hostnames (service.host) are never resolved.
+      const advertised = [...(service.addresses ?? []), service.referer?.address]
+        .filter(allowedHost).filter(host => localOrigin || !isLoopbackIpv4(host));
+      const hosts = new Set(localOrigin ? [...advertised, '127.0.0.1'] : advertised);
       for (const host of hosts) {
-        if (!host || (isIP(host) !== 4 && !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.?$/i.test(host))) continue;
         const baseUrl = `http://${host}:${service.port}`;
         try {
-          const info = asRecord(await fetchJson(new URL('/?HOST_INFO', baseUrl), this.abort.signal));
+          const info = asRecord(await fetchJson(new URL('/?HOST_INFO', baseUrl), maxHostInfoBytes, this.abort.signal));
           if (!info || (!('OSC_PORT' in info) && !('NAME' in info))) continue;
-          const oscPort = typeof info.OSC_PORT === 'number' && Number.isInteger(info.OSC_PORT) &&
-            info.OSC_PORT > 0 && info.OSC_PORT <= 65535 ? info.OSC_PORT : this.options.oscSendPort;
-          const oscHost = typeof info.OSC_IP === 'string' && isIP(info.OSC_IP) === 4 && info.OSC_IP !== '0.0.0.0' ?
-            info.OSC_IP : host;
+          const oscPort = isValidPort(info.OSC_PORT) ? info.OSC_PORT : this.options.oscSendPort;
+          if (!isValidPort(oscPort)) {
+            logger.debug('Ignoring OSCQuery peer without a usable OSC port');
+            continue;
+          }
+          let oscHost = host;
+          const oscIp = info.OSC_IP;
+          if (oscIp !== undefined) {
+            // Never redirect UDP away from the host that answered (LAN) or off loopback (default).
+            const trusted = typeof oscIp === 'string' && (allowLan ? oscIp === host : isLoopbackIpv4(oscIp));
+            if (!trusted) {
+              logger.debug('Ignoring OSCQuery peer with an untrusted OSC_IP');
+              continue;
+            }
+            oscHost = oscIp;
+          }
           this.setPeer({ baseUrl, oscHost, oscPort });
           return;
         } catch {

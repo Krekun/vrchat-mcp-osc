@@ -69,10 +69,10 @@ jobs:
       - if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         name: Dry-run npm publish
         run: npm publish --dry-run --access public
-      - if: github.ref_type == 'tag'
+      - if: github.ref_type == 'tag' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
         name: Publish to npm (OIDC Trusted Publishing)
         run: npm publish --access public
-      - if: github.ref_type == 'tag'
+      - if: github.ref_type == 'tag' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
         name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

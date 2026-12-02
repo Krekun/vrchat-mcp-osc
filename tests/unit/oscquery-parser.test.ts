@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { fetchOscQuerySnapshot, parseOscQueryTree } from '../../src/osc/oscquery.js';
+import {
+  fetchOscQuerySnapshot, maxPathLength, maxRangeEntries, maxTotalPathBytes, maxTreeDepth, maxTreeNodes,
+  maxValueArrayLength, parseOscQueryTree,
+} from '../../src/osc/oscquery.js';
 import { avatarTree } from '../helpers/fake-vrchat.js';
 import { fakeVrchat } from '../helpers/fixtures.js';
 
@@ -51,5 +54,97 @@ describe('OSCQuery snapshots', () => {
     await expect(fetchOscQuerySnapshot(fake.baseUrl)).rejects.toThrow(/root node/);
     fake.overrideRoot(503, '{}');
     await expect(fetchOscQuerySnapshot(fake.baseUrl)).rejects.toThrow('HTTP 503');
+  });
+});
+
+describe('OSCQuery tree bounds', () => {
+  const chain = (depth: number) => {
+    let node: Record<string, unknown> = { TYPE: 'f', VALUE: [1] };
+    for (let level = depth; level > 0; level--) node = { CONTENTS: { [`n${level}`]: node } };
+    return node;
+  };
+  const wide = (children: number) => ({
+    CONTENTS: Object.fromEntries(Array.from({ length: children }, (_, index) => [`p${index}`, { TYPE: 'f', VALUE: [0] }])),
+  });
+
+  it('accepts trees exactly at the node, depth, VALUE and RANGE limits', () => {
+    expect(() => parseOscQueryTree(chain(maxTreeDepth))).not.toThrow();
+    expect(() => parseOscQueryTree(wide(maxTreeNodes - 1))).not.toThrow();
+    const snapshot = parseOscQueryTree({ CONTENTS: { avatar: { CONTENTS: { parameters: { CONTENTS: {
+      Vector: { TYPE: 'f'.repeat(maxValueArrayLength), VALUE: Array(maxValueArrayLength).fill(0.5),
+        RANGE: Array(maxRangeEntries).fill({ MIN: 0, MAX: 1 }) },
+    } } } } } });
+    expect(snapshot.parameters.get('Vector')?.value).toHaveLength(maxValueArrayLength);
+    expect(snapshot.parameters.get('Vector')?.range).toHaveLength(maxRangeEntries);
+  });
+
+  it('rejects trees with too many nodes', () => {
+    expect(() => parseOscQueryTree(wide(maxTreeNodes))).toThrow(/exceeded 4096 nodes/);
+    // Nodes are counted across every level, not only per CONTENTS object.
+    const nested = { CONTENTS: Object.fromEntries(Array.from({ length: 64 }, (_, outer) => [`g${outer}`, wide(64)])) };
+    expect(() => parseOscQueryTree(nested)).toThrow(/nodes/);
+    // Malformed children still count, so a huge CONTENTS of junk cannot bypass the limit.
+    const junk = { CONTENTS: Object.fromEntries(Array.from({ length: maxTreeNodes }, (_, index) => [`j${index}`, null])) };
+    expect(() => parseOscQueryTree(junk)).toThrow(/nodes/);
+  });
+
+  it('rejects trees deeper than the maximum depth', () => {
+    expect(() => parseOscQueryTree(chain(maxTreeDepth + 1))).toThrow(/maximum depth of 32/);
+    expect(() => parseOscQueryTree(chain(1000))).toThrow(/maximum depth/);
+  });
+
+  it('rejects oversized VALUE and RANGE arrays on any node', () => {
+    expect(() => parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: '/avatar/parameters/A', TYPE: 'f',
+      VALUE: Array(maxValueArrayLength + 1).fill(0) } } })).toThrow(/VALUE array exceeded 64/);
+    expect(() => parseOscQueryTree({ VALUE: Array(100_000).fill(0) })).toThrow(/VALUE/);
+    expect(() => parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: '/dolly/Zoom', TYPE: 'f', VALUE: [0],
+      RANGE: Array(maxRangeEntries + 1).fill({ MIN: 0 }) } } })).toThrow(/RANGE array exceeded 16/);
+  });
+
+  it('bounds individual OSC address lengths from FULL_PATH and CONTENTS keys', () => {
+    const okName = 'n'.repeat(maxPathLength - '/avatar/parameters/'.length);
+    expect(parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: `/avatar/parameters/${okName}`, TYPE: 'f', VALUE: [1] } } })
+      .parameters.has(okName)).toBe(true);
+    expect(() => parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: `/avatar/parameters/${okName}x`, TYPE: 'f', VALUE: [1] } } }))
+      .toThrow(/path exceeded 512 bytes/);
+    expect(() => parseOscQueryTree({ CONTENTS: { ['k'.repeat(maxPathLength)]: { TYPE: 'f', VALUE: [1] } } }))
+      .toThrow(/path exceeded 512 bytes/);
+    // Long derived paths are rejected before the child string is built, even for malformed children.
+    expect(() => parseOscQueryTree({ CONTENTS: { ['k'.repeat(1_000_000)]: null } })).toThrow(/path exceeded/);
+  });
+
+  it('bounds cumulative expanded path bytes against long-parent amplification', () => {
+    // A ~500 character parent with ~600 one-letter children is tiny JSON but ~300 KB of expanded addresses.
+    const parent = `/avatar/parameters/${'p'.repeat(480)}`;
+    const children = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [index.toString(36), { TYPE: 'f', VALUE: [0] }]));
+    const tree = { CONTENTS: { a: { FULL_PATH: parent, CONTENTS: children } } };
+    expect(JSON.stringify(tree).length).toBeLessThan(32 * 1024);
+    expect(() => parseOscQueryTree(tree)).toThrow(/paths exceeded 262144 bytes in total/);
+    // Explicit FULL_PATH values are counted too.
+    const explicit = { CONTENTS: Object.fromEntries(Array.from({ length: 600 }, (_, index) =>
+      [`c${index}`, { FULL_PATH: `${parent}/${index}`, TYPE: 'f', VALUE: [0] }])) };
+    expect(() => parseOscQueryTree(explicit)).toThrow(/in total/);
+    // Realistic trees stay well within the budget.
+    expect(maxTotalPathBytes).toBe(256 * 1024);
+    expect(() => parseOscQueryTree({ CONTENTS: { avatar: { CONTENTS: { parameters: { CONTENTS: Object.fromEntries(
+      Array.from({ length: 2000 }, (_, index) => [`FaceTracking/v2/Param${index}`, { TYPE: 'f', VALUE: [0] }])) } } } } }))
+      .not.toThrow();
+  });
+
+  it('sanitizes RANGE entries to plain bounded MIN, MAX and VALS', () => {
+    const deep: Record<string, unknown> = {};
+    let cursor = deep;
+    for (let level = 0; level < 1000; level++) cursor = (cursor.next = {}) as Record<string, unknown>;
+    const snapshot = parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: '/avatar/parameters/R', TYPE: 'ff', VALUE: [0, 0], RANGE: [
+      { MIN: 0, MAX: 1, VALS: [0, 'a', true, { x: 1 }], nested: deep, toJSON: 'x' },
+      { MIN: '0', MAX: Infinity },
+      [1, 2],
+      null,
+      'text',
+    ] } } });
+    expect(snapshot.parameters.get('R')?.range).toEqual([{ MIN: 0, MAX: 1, VALS: [0, 'a', true, null] }, {}, null, null, null]);
+    expect(() => JSON.stringify(snapshot.parameters.get('R'))).not.toThrow();
+    expect(() => parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: '/dolly/Zoom', TYPE: 'f', VALUE: [0],
+      RANGE: [{ VALS: Array(maxValueArrayLength + 1).fill(0) }] } } })).toThrow(/RANGE VALS exceeded 64/);
   });
 });

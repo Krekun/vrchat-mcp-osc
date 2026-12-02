@@ -19,6 +19,7 @@ const help = `Usage: vrchat-mcp-osc [options]
   --osc-receive-port <port>
   --no-oscquery
   --oscquery-http-port <port>
+  --allow-lan-oscquery
   --vrc-user-id <usr_...>
   --no-local-config
   --osc-config-dir <path>

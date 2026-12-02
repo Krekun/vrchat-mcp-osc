@@ -217,6 +217,7 @@ CLI values take precedence over environment variables. Set port `0` for an OS-as
 | `--osc-receive-port <port>` | `VRCHAT_MCP_OSC_RECEIVE_PORT` | `9001`. With OSCQuery enabled and no explicit value, an OS-assigned port is used if `9001` is unavailable. |
 | `--no-oscquery` | `VRCHAT_MCP_NO_OSCQUERY` | `false`. Disable OSCQuery HTTP and mDNS discovery. |
 | `--oscquery-http-port <port>` | `VRCHAT_MCP_OSCQUERY_HTTP_PORT` | `0`. Separate from the MCP HTTP port. |
+| `--allow-lan-oscquery` | `VRCHAT_MCP_ALLOW_LAN_OSCQUERY` | `false`. Only IPv4 loopback OSCQuery peers are probed and only a loopback `OSC_IP` is accepted. When enabled, private LAN IPv4 peers (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`) are also trusted, never public, link-local, multicast or broadcast addresses or DNS hostnames, and `OSC_IP` must equal the address that answered. In both modes, loopback is probed only when the mDNS packet's UDP source address is loopback or one of this machine's interface addresses (a best-effort check, not authentication). |
 | `--vrc-user-id <usr_…>` | `VRCHAT_MCP_VRC_USER_ID` | Auto-select one local profile. Specify a user ID to pin the profile. |
 | `--no-local-config` | `VRCHAT_MCP_NO_LOCAL_CONFIG` | `false`. Skip reading local avatar configuration. |
 | `--osc-config-dir <path>` | `VRCHAT_MCP_OSC_CONFIG_DIR` | Search the Windows and Steam Proton OSC paths under the home directory. |
