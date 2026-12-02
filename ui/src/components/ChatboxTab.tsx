@@ -5,14 +5,27 @@ import type { RunTool } from '../App';
 const buttons = [['Jump', 'Jump'], ['Voice', 'Voice'], ['Run', 'Run'], ['QuickMenuToggleLeft', 'Left quick menu'],
   ['QuickMenuToggleRight', 'Right quick menu'], ['AFKToggle', 'Toggle AFK']] as const;
 
-export function ChatboxTab({ runTool, directTools }: { runTool: RunTool; directTools: boolean }) {
+export function initialChatboxDeliveryMode(draftByDefault: boolean): 'draft' | 'send' {
+  return draftByDefault ? 'draft' : 'send';
+}
+
+export function ChatboxTab({
+  runTool,
+  directTools,
+  draftByDefault = false,
+}: {
+  runTool: RunTool;
+  directTools: boolean;
+  draftByDefault?: boolean;
+}) {
   const [message, setMessage] = useState('');
-  const [mode, setMode] = useState('send');
+  const [mode, setMode] = useState<'draft' | 'send'>(() => initialChatboxDeliveryMode(draftByDefault));
   const [notification, setNotification] = useState(true);
   const [truncate, setTruncate] = useState(false);
   const [typing, setTyping] = useState(false);
   const [typingPending, setTypingPending] = useState(false);
   const [sending, setSending] = useState(false);
+  const modeTouched = useRef(false);
   const typingSent = useRef(false);
   const typingOp = useRef(0);
   const runToolRef = useRef(runTool);
@@ -35,6 +48,10 @@ export function ChatboxTab({ runTool, directTools }: { runTool: RunTool; directT
       if (!silent) setTypingPending(false);
     }
   }
+
+  useEffect(() => {
+    if (!modeTouched.current) setMode(initialChatboxDeliveryMode(draftByDefault));
+  }, [draftByDefault]);
 
   useEffect(() => () => {
     if (directToolsRef.current && typingSent.current) {
@@ -72,7 +89,10 @@ export function ChatboxTab({ runTool, directTools }: { runTool: RunTool; directT
       </p>
       <div class="row chat-options">
         <label class="stack">Delivery
-          <select value={mode} onChange={event => setMode(event.currentTarget.value)}>
+          <select value={mode} onChange={event => {
+            modeTouched.current = true;
+            setMode(event.currentTarget.value === 'draft' ? 'draft' : 'send');
+          }}>
             <option value="draft">Draft</option>
             <option value="send">Send immediately</option>
           </select>
