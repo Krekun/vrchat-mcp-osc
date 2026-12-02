@@ -72,7 +72,7 @@ it('discovers OSCQuery at startup, confirms matching echoes and replaces avatar 
 
   const port = runtime.state.getStatus().listenPort!;
   await expect.poll(() => call(client, 'get_current_avatar')).toEqual({
-    id: 'avtr_initial', name: 'OSCQuery avatar', source: 'oscquery', parameterCount: 2,
+    id: 'avtr_initial', name: 'OSCQuery avatar', source: 'oscquery', fullFaceTracking: null, parameterCount: 2,
   });
   expect(fake.queryRequests).toEqual(expect.arrayContaining(['/?HOST_INFO', '/']));
   expect(await call(client, 'get_connection_status')).toMatchObject({

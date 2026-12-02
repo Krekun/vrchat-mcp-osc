@@ -107,4 +107,16 @@ describe('input controller', () => {
       axis('GrabAxisRight', 0), button('Jump', 0)]);
     expect(await controller.stopAll()).toBe(0);
   });
+
+  it('keeps LookVertical and left-hand axes active alongside horizontal look and releases them together', async () => {
+    await controller.setAxis('LookHorizontal', 0.5);
+    await controller.setAxis('LookVertical', -0.25);
+    await controller.setAxis('UseAxisLeft', 1);
+    await controller.setAxis('GrabAxisLeft', 0.75);
+    expect(send.mock.calls).toEqual([axis('LookHorizontal', 0.5), axis('LookVertical', -0.25),
+      axis('UseAxisLeft', 1), axis('GrabAxisLeft', 0.75)]);
+    expect(await controller.stopAll()).toBe(4);
+    expect(send.mock.calls.slice(4)).toEqual([axis('LookHorizontal', 0), axis('LookVertical', 0),
+      axis('UseAxisLeft', 0), axis('GrabAxisLeft', 0)]);
+  });
 });

@@ -3,8 +3,8 @@ import { avatarIdSchema, type CliConfig } from '../config/cli.js';
 import { type OscMessage, type OscTypedArg } from '../osc/codec.js';
 import { loadLocalConfig, sanitizeName, type LocalAvatar } from '../osc/local-config.js';
 import {
-  avatarParameterPrefix, fetchOscQuerySnapshot, isCameraAddress, parameterType,
-  type OscQueryParameter, type OscQueryPeer, type OscQuerySnapshot, type OscScalar, type OscValue,
+  avatarFullFaceTrackingAddress, avatarParameterPrefix, fetchOscQuerySnapshot, isCameraAddress, isVrSystemAddress, parameterType,
+  readOscBoolean, type OscQueryParameter, type OscQueryPeer, type OscQuerySnapshot, type OscScalar, type OscValue,
 } from '../osc/oscquery.js';
 import { logger } from '../utils/logger.js';
 
@@ -28,6 +28,8 @@ interface Avatar {
   id: string | null;
   name: string | null;
   source: AvatarSource;
+  /** Whether the avatar supports native Unified Expressions face tracking, when VRChat has reported it. */
+  fullFaceTracking: boolean | null;
   parameters: Map<string, AvatarParameterState>;
 }
 
@@ -121,11 +123,13 @@ function repeatsPrevious(snapshot: OscQuerySnapshot, previous: PreviousQuery | u
 // While an avatar loads, VRChat first updates only the ID, then clears the tree, then fills it in.
 const avatarLoadDelays = [0, 100, 250, 500, 1000, 2000];
 const recentCapacity = 200;
+/** Upper bound on distinct `/tracking/vrsystem/*` addresses kept, so a noisy peer cannot grow state. */
+export const vrSystemCapacity = 64;
 const stopError = () => new Error('VRChat state is shutting down.');
 
 export class VrcState {
   private readonly status: ConnectionStatus;
-  private avatar: Avatar = { id: null, name: null, source: 'unknown', parameters: new Map() };
+  private avatar: Avatar = { id: null, name: null, source: 'unknown', fullFaceTracking: null, parameters: new Map() };
   private avatarGeneration = 0;
   private oscName?: string;
   private queryName?: string;
@@ -138,6 +142,8 @@ export class VrcState {
   readonly cameraState = new Map<string, OscValue>();
   readonly cameraRanges = new Map<string, unknown[] | null>();
   private readonly liveCamera = new Map<string, OscValue>();
+  readonly vrSystemState = new Map<string, OscValue>();
+  private readonly liveVrSystem = new Set<string>();
   private readonly recent = new Array<RecentOsc>(recentCapacity);
   private recentIndex = 0;
   private recentCount = 0;
@@ -162,8 +168,8 @@ export class VrcState {
     return this.queryParameters.get(name)?.writable === true || this.confirmedLocalInputs.has(name);
   }
   getCurrentAvatar() {
-    const { id, name, source, parameters } = this.avatar;
-    return { id, name, source, parameterCount: parameters.size };
+    const { id, name, source, fullFaceTracking, parameters } = this.avatar;
+    return { id, name, source, fullFaceTracking, parameterCount: parameters.size };
   }
   getParameter(name: string): AvatarParameterState | undefined { return this.avatar.parameters.get(name); }
   listParameters(): AvatarParameterState[] { return Array.from(this.avatar.parameters.values()); }
@@ -179,10 +185,12 @@ export class VrcState {
 
   setOscQueryPeer(peer: OscQueryPeer | null): Promise<void> {
     if (!peer || peer.baseUrl !== this.peer?.baseUrl) {
-      // Camera state from a previous VRChat instance must not leak into the new one.
+      // Camera and VR system state from a previous VRChat instance must not leak into the new one.
       this.liveCamera.clear();
       this.cameraState.clear();
       this.cameraRanges.clear();
+      this.vrSystemState.clear();
+      this.liveVrSystem.clear();
     }
     this.peer = peer ?? undefined;
     this.status.oscqueryConnected = Boolean(peer);
@@ -223,6 +231,18 @@ export class VrcState {
       this.resolveName();
       return;
     }
+    if (address === avatarFullFaceTrackingAddress) {
+      const enabled = readOscBoolean(value);
+      if (enabled !== null) this.avatar.fullFaceTracking = enabled;
+      return;
+    }
+    if (isVrSystemAddress(address)) {
+      if (this.vrSystemState.has(address) || this.vrSystemState.size < vrSystemCapacity) {
+        this.vrSystemState.set(address, value);
+        this.liveVrSystem.add(address);
+      }
+      return;
+    }
     const name = this.outputNames.get(address) ?? (address.startsWith(avatarParameterPrefix) ?
       address.slice(avatarParameterPrefix.length) : undefined);
     if (name) {
@@ -254,7 +274,7 @@ export class VrcState {
       this.previousQuery = this.queryName === undefined ? undefined :
         { name: this.queryName, parameterNames: new Set(this.queryParameters.keys()) };
     }
-    this.avatar = { id, name: null, source, parameters: new Map() };
+    this.avatar = { id, name: null, source, fullFaceTracking: null, parameters: new Map() };
     this.queryName = undefined;
     this.queryParameters.clear();
     this.oscName = undefined;
@@ -345,12 +365,17 @@ export class VrcState {
       this.status.activeUserId = selected.activeUserId;
     }
     if (snapshot.avatarName) this.queryName = sanitizeName(snapshot.avatarName);
+    if (snapshot.avatarFullFaceTracking !== null) this.avatar.fullFaceTracking = snapshot.avatarFullFaceTracking;
     this.queryParameters = snapshot.parameters;
     this.applyParameters();
     this.cameraRanges.clear();
     for (const [address, parameter] of snapshot.cameraParameters) {
       if (!this.liveCamera.has(address)) setCapped(this.cameraState, address, parameter.value, maxCameraEntries);
       setCapped(this.cameraRanges, address, parameter.range, maxCameraEntries);
+    }
+    for (const [address, parameter] of snapshot.vrSystemParameters) {
+      if (this.liveVrSystem.has(address) || parameter.value === null) continue;
+      if (this.vrSystemState.has(address) || this.vrSystemState.size < vrSystemCapacity) this.vrSystemState.set(address, parameter.value);
     }
     this.resolveName();
   }

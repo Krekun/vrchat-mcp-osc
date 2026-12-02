@@ -4,13 +4,15 @@ import { connectInMemory, createRuntime } from '../helpers/fixtures.js';
 
 const standardTools = [
   'change_avatar', 'control_camera_dolly', 'control_user_camera', 'get_connection_status', 'get_current_avatar',
-  'list_avatar_parameters', 'list_local_avatars', 'look_avatar', 'move_avatar', 'send_chatbox_message',
-  'set_avatar_emote', 'set_avatar_parameters', 'set_chatbox_typing', 'set_input_axis', 'set_osc_tracker',
-  'stop_all_inputs', 'trigger_input_button',
+  'list_avatar_parameters', 'list_local_avatars', 'look_avatar', 'move_avatar', 'refresh_oscquery', 'send_chatbox_message',
+  'set_avatar_emote', 'set_avatar_parameters', 'set_chatbox_typing', 'set_input_axis', 'set_osc_eye_tracking',
+  'set_osc_face_tracking', 'set_osc_tracker', 'stop_all_inputs', 'trigger_input_button',
 ];
 const appTools = ['open_vrchat_panel', 'ui_get_panel_state'];
-const readOnlyTools = ['get_connection_status', 'get_current_avatar', 'list_avatar_parameters', 'list_local_avatars', ...appTools];
-const idempotentTools = ['set_avatar_emote', 'set_avatar_parameters', 'set_chatbox_typing', 'set_input_axis', 'stop_all_inputs'];
+const readOnlyTools = ['get_connection_status', 'get_current_avatar', 'list_avatar_parameters', 'list_local_avatars',
+  'refresh_oscquery', ...appTools];
+const idempotentTools = ['refresh_oscquery', 'set_avatar_emote', 'set_avatar_parameters', 'set_chatbox_typing', 'set_input_axis',
+  'set_osc_eye_tracking', 'set_osc_face_tracking', 'stop_all_inputs'];
 const openWorldTools = ['send_chatbox_message', 'set_chatbox_typing', 'send_osc_message'];
 
 describe('MCP tool contract', () => {
@@ -22,7 +24,7 @@ describe('MCP tool contract', () => {
       ...standardTools, ...(appEnabled ? appTools : []), ...(allowRaw ? ['send_osc_message'] : []),
     ].sort());
     const { resources } = await client.listResources();
-    expect(resources).toHaveLength(appEnabled ? 6 : 5);
+    expect(resources).toHaveLength(appEnabled ? 7 : 6);
     expect(resources.some(resource => resource.uri === panelUri)).toBe(appEnabled);
     expect((await client.listResourceTemplates()).resourceTemplates).toHaveLength(2);
     for (const tool of tools) {

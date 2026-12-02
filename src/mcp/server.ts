@@ -34,7 +34,7 @@ export class VrchatMcpServer {
 
   createMcpServer(): McpServer {
     const mcp = new McpServer({ name: 'vrchat-mcp-osc', version: serverVersion });
-    registerTools(mcp, this.config, this.state, this.input, this.chatbox);
+    registerTools(mcp, this.config, this.state, this.input, this.chatbox, () => this.refreshDiscovery());
     registerResources(mcp, this.state);
     if (!this.config.noMcpApp) registerMcpApp(mcp, this.config, this.state);
     mcp.server.onerror = () => logger.debug('MCP protocol error');

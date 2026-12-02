@@ -42,7 +42,14 @@ export interface OscQuerySnapshot {
   avatarName: string | null;
   parameters: Map<string, OscQueryParameter>;
   cameraParameters: Map<string, OscQueryParameter & { oscType: string | null }>;
+  /** `/avatar/avatarfullfacetracking`, or null when the tree does not report it. */
+  avatarFullFaceTracking: boolean | null;
+  /** `/tracking/vrsystem/*` pose nodes keyed by full OSC address. */
+  vrSystemParameters: Map<string, OscQueryParameter>;
 }
+
+export const avatarFullFaceTrackingAddress = '/avatar/avatarfullfacetracking';
+export const vrSystemPrefix = '/tracking/vrsystem/';
 
 export function parameterType(tag: unknown): OscParameterType {
   switch (tag) {
@@ -56,6 +63,17 @@ export function parameterType(tag: unknown): OscParameterType {
 
 export function isCameraAddress(address: string): boolean {
   return address.startsWith('/usercamera/') || address.startsWith('/dolly/');
+}
+
+export function isVrSystemAddress(address: string): boolean {
+  return address.startsWith(vrSystemPrefix);
+}
+
+/** Reads an OSC boolean reported as true/false, 1/0 or the `T`/`F` tags; anything else is unknown. */
+export function readOscBoolean(value: unknown): boolean | null {
+  if (value === true || value === 1 || value === 'T') return true;
+  if (value === false || value === 0 || value === 'F') return false;
+  return null;
 }
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -90,7 +108,10 @@ function sanitizeRangeEntry(value: unknown): Record<string, number | OscScalar[]
 
 export function parseOscQueryTree(rootNode: unknown): OscQuerySnapshot {
   if (!asRecord(rootNode)) throw new Error('Invalid OSCQuery root node.');
-  const snapshot: OscQuerySnapshot = { avatarId: null, avatarName: null, parameters: new Map(), cameraParameters: new Map() };
+  const snapshot: OscQuerySnapshot = {
+    avatarId: null, avatarName: null, parameters: new Map(), cameraParameters: new Map(),
+    avatarFullFaceTracking: null, vrSystemParameters: new Map(),
+  };
   const pending: { value: unknown; path: string; pathBytes: number; depth: number }[] =
     [{ value: rootNode, path: '/', pathBytes: 1, depth: 0 }];
   const seen = new WeakSet<object>();
@@ -131,15 +152,19 @@ export function parseOscQueryTree(rootNode: unknown): OscQuerySnapshot {
     const first = values[0];
     if (address === '/avatar/change' && typeof first === 'string') snapshot.avatarId = first;
     if (address === '/avatar/name' && typeof first === 'string') snapshot.avatarName = first;
+    if (address === avatarFullFaceTrackingAddress) snapshot.avatarFullFaceTracking = readOscBoolean(first);
     const isAvatarParameter = address.startsWith(avatarParameterPrefix) && address.length > avatarParameterPrefix.length;
-    if ((isAvatarParameter || isCameraAddress(address)) && (typeof node.TYPE === 'string' || Array.isArray(node.VALUE))) {
+    const isVrSystem = isVrSystemAddress(address) && address.length > vrSystemPrefix.length;
+    if ((isAvatarParameter || isVrSystem || isCameraAddress(address)) && (typeof node.TYPE === 'string' || Array.isArray(node.VALUE))) {
       const oscType = typeof node.TYPE === 'string' ? node.TYPE.replace(/^,/, '') : null;
       const type = parameterType(oscType);
-      const name = isAvatarParameter ? address.slice(avatarParameterPrefix.length) : address.slice(address.lastIndexOf('/') + 1);
+      const name = isAvatarParameter ? address.slice(avatarParameterPrefix.length) :
+        isVrSystem ? address.slice(vrSystemPrefix.length) : address.slice(address.lastIndexOf('/') + 1);
       const range: unknown[] | null = Array.isArray(node.RANGE) ? node.RANGE.map(sanitizeRangeEntry) : null;
       const value = type === 'Bool' && (first === 0 || first === 1) ? Boolean(first) : values.length > 1 ? values : first ?? null;
       const parameter = { name, address, type, value, writable: node.ACCESS === 2 || node.ACCESS === 3, range };
       if (isAvatarParameter) snapshot.parameters.set(name, parameter);
+      else if (isVrSystem) snapshot.vrSystemParameters.set(address, parameter);
       else snapshot.cameraParameters.set(address, { ...parameter, oscType });
     }
     const contents = asRecord(node.CONTENTS);
@@ -239,19 +264,39 @@ export function isLocalOrigin(address: string | undefined, localAddresses = loca
   return address === undefined || isLoopbackIpv4(address) || localAddresses.has(address);
 }
 
-const node = (path: string, access: number, contents?: Record<string, unknown>, type?: string) => ({
+interface AdvertisedNode {
+  FULL_PATH: string;
+  ACCESS: number;
+  CONTENTS?: Record<string, AdvertisedNode>;
+  TYPE?: string;
+}
+const node = (path: string, access: number, contents?: Record<string, AdvertisedNode>, type?: string): AdvertisedNode => ({
   FULL_PATH: path, ACCESS: access, ...(contents && { CONTENTS: contents }), ...(type && { TYPE: type }),
 });
-const avatarNodes = {
+const avatarNode = node('/avatar', 2, {
   change: node('/avatar/change', 2, undefined, 's'),
   name: node('/avatar/name', 2, undefined, 's'),
   parameters: node('/avatar/parameters', 2, {}),
-};
-const avatarNode = node('/avatar', 2, avatarNodes);
-const queryNodes = new Map<string, object>([
-  ['/', node('/', 0, { avatar: avatarNode })], ['/avatar', avatarNode],
-  ...Object.values(avatarNodes).map(item => [item.FULL_PATH, item] as const),
-]);
+});
+// VRChat only sends an OSC subtree to services that advertise it, so camera, dolly and
+// VR system pose output are requested here alongside the avatar tree.
+const posePart = (part: string) => node(`/tracking/vrsystem/${part}`, 2, {
+  pose: node(`/tracking/vrsystem/${part}/pose`, 2, undefined, 'ffffff'),
+});
+const trackingNode = node('/tracking', 2, {
+  vrsystem: node('/tracking/vrsystem', 2, {
+    head: posePart('head'), leftwrist: posePart('leftwrist'), rightwrist: posePart('rightwrist'),
+  }),
+});
+const rootNode = node('/', 0, {
+  avatar: avatarNode, usercamera: node('/usercamera', 2, {}), dolly: node('/dolly', 2, {}), tracking: trackingNode,
+});
+function indexNodes(item: AdvertisedNode, index = new Map<string, AdvertisedNode>()): Map<string, AdvertisedNode> {
+  index.set(item.FULL_PATH, item);
+  for (const child of Object.values(item.CONTENTS ?? {})) indexNodes(child, index);
+  return index;
+}
+const queryNodes = indexNodes(rootNode);
 
 export interface OscQueryPeer {
   baseUrl: string;

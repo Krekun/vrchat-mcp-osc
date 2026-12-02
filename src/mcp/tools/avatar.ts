@@ -18,14 +18,17 @@ const pageLimit = z.number().int().positive().default(50);
 const timeout = z.number().int().max(2147483647).describe('Timeout in milliseconds');
 const searchText = z.string().optional();
 const emotes = '0: clear, 1: Wave, 2: Clap, 3: Point, 4: Cheer, 5: Dance, 6: Backflip, 7: Sadness, 8: Die.';
+export const currentAvatarSchema = z.object({ id: z.string().nullable(), name: z.string().nullable(),
+  source: z.enum(['oscquery', 'osc-event', 'local-config', 'unknown']),
+  fullFaceTracking: z.boolean().nullable().describe('Whether the avatar supports native face tracking (/avatar/avatarfullfacetracking); null when unknown'),
+  parameterCount: z.number() });
 
 export function registerAvatarTools(server: McpServer, state: VrcState): void {
   registerTool(server, 'get_current_avatar', {
     title: 'Get current avatar',
-    description: 'Show the current avatar ID, name, data source and known parameter count.',
+    description: 'Show the current avatar ID, name, data source, native face tracking support and known parameter count.',
     inputSchema: z.object({}),
-    outputSchema: z.object({ id: z.string().nullable(), name: z.string().nullable(),
-      source: z.enum(['oscquery', 'osc-event', 'local-config', 'unknown']), parameterCount: z.number() }),
+    outputSchema: currentAvatarSchema,
     annotations: { readOnlyHint: true },
   }, () => state.getCurrentAvatar());
 

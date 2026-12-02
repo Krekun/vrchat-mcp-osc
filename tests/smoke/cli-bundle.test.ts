@@ -31,9 +31,9 @@ const httpArgs = [
 
 async function expectBundledPanel(client: Client) {
   const mimeType = 'text/html;profile=mcp-app';
-  expect((await client.listTools(undefined, { timeout: 3000 })).tools).toHaveLength(19);
+  expect((await client.listTools(undefined, { timeout: 3000 })).tools).toHaveLength(22);
   const { resources } = await client.listResources(undefined, { timeout: 3000 });
-  expect(resources).toHaveLength(6);
+  expect(resources).toHaveLength(7);
   expect(resources).toContainEqual(expect.objectContaining({ uri: panelUri, mimeType }));
   expect(await client.readResource({ uri: panelUri }, { timeout: 3000 })).toMatchObject({
     contents: [{ uri: panelUri, mimeType, text: expect.stringContaining('<title>VRChat Control Panel</title>') }],
@@ -132,10 +132,10 @@ it('serves initialize, tools/list and resources/list and exits zero within two s
   })).toMatchObject({ serverInfo: { name: 'vrchat-mcp-osc', version: packageVersion } });
   send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   const tools = await request(2, 'tools/list');
-  expect(tools.tools).toHaveLength(19);
+  expect(tools.tools).toHaveLength(22);
   expect(tools.tools).toContainEqual(expect.objectContaining({ name: 'get_connection_status' }));
   const resources = await request(3, 'resources/list');
-  expect(resources.resources).toHaveLength(6);
+  expect(resources.resources).toHaveLength(7);
   expect(resources.resources).toContainEqual(expect.objectContaining({ uri: 'vrchat://status' }));
   // Ensure EOF exercises the shutdown of a started OSC/OSCQuery runtime.
   await expect.poll(() => stderr, { timeout: 3000 }).toContain('VRChat OSC is listening');

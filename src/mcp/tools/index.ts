@@ -11,9 +11,10 @@ import { registerRawOscTools } from './raw-osc.js';
 import { registerStatusTools } from './status.js';
 import { registerTrackingTools } from './tracking.js';
 
-export function registerTools(server: McpServer, config: CliConfig, state: VrcState, input: InputController, chatbox: ChatboxLimiter): void {
+export function registerTools(server: McpServer, config: CliConfig, state: VrcState, input: InputController, chatbox: ChatboxLimiter,
+  refreshDiscovery: () => Promise<void> = () => Promise.resolve()): void {
   const send = state.sendOsc.bind(state);
-  registerStatusTools(server, state);
+  registerStatusTools(server, state, refreshDiscovery);
   registerAvatarTools(server, state);
   registerInputTools(server, input);
   registerChatboxTools(server, send, chatbox, config.chatboxDraftByDefault);
