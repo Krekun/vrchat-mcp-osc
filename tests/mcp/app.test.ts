@@ -82,7 +82,7 @@ it('filters, sorts and slices cached parameters and only reloads local avatars w
     { name: 'BetaLocal' }, { name: 'BetaOutput', writable: false, writableConfirmed: false },
     { name: 'BetaQuery' }, { name: 'BetaReadOnly', writable: false, writableConfirmed: false },
   ] });
-  for (const key of ['camera', 'localAvatars', 'recentOsc']) expect(defaults).not.toHaveProperty(key);
+  for (const key of ['camera', 'cameraRanges', 'localAvatars', 'recentOsc']) expect(defaults).not.toHaveProperty(key);
   expect(reload).not.toHaveBeenCalled();
   await writeAvatar(root, 'usr_selected', 'avtr_second', 'Second');
   expect(await call(client, 'ui_get_panel_state', { includeLocalAvatars: true, reloadLocalAvatars: true }))
@@ -143,4 +143,98 @@ it('warns and keeps the original contract when the bundled HTML is missing', asy
   expect((await client.listTools()).tools).toHaveLength(17);
   expect((await client.listResources()).resources).toHaveLength(5);
   expect(warn).toHaveBeenCalledWith(expect.stringMatching(/bundled MCP App HTML is unavailable/));
+});
+
+it('reports chatboxDraftByDefault in open_vrchat_panel and ui_get_panel_state', async () => {
+  const defaultClient = await connectInMemory(createRuntime('--no-local-config'));
+  expect(await defaultClient.callTool({ name: 'open_vrchat_panel', arguments: {} })).toMatchObject({
+    structuredContent: { status: { chatboxDraftByDefault: false } },
+  });
+  expect(panelStateSchema.parse(await call(defaultClient, 'ui_get_panel_state'))).toMatchObject({
+    status: { chatboxDraftByDefault: false },
+  });
+
+  const draftClient = await connectInMemory(createRuntime('--no-local-config', '--chatbox-draft-by-default'));
+  expect(await draftClient.callTool({ name: 'open_vrchat_panel', arguments: {} })).toMatchObject({
+    structuredContent: { status: { chatboxDraftByDefault: true } },
+  });
+  expect(panelStateSchema.parse(await call(draftClient, 'ui_get_panel_state'))).toMatchObject({
+    status: { chatboxDraftByDefault: true },
+  });
+});
+
+it('propagates sanitized cameraRanges when includeCamera is true and clears them on peer disconnect or change', async () => {
+  const treeA = {
+    FULL_PATH: '/',
+    CONTENTS: {
+      avatar: { CONTENTS: { change: { TYPE: 's', VALUE: ['avtr_initial'], ACCESS: 3 }, parameters: { CONTENTS: {} } } },
+      usercamera: { CONTENTS: {
+        Zoom: { TYPE: 'f', VALUE: [45], ACCESS: 3, RANGE: [{ MIN: 20, MAX: 150 }] },
+        Exposure: { TYPE: 'f', VALUE: [0], ACCESS: 3, RANGE: [{ MIN: -10, MAX: 4, EXTRA: 'drop', VALS: ['C:\\Users\\Private\\file.txt', 'ok'] }] },
+        FocalDistance: { TYPE: 'f', VALUE: [1.5], ACCESS: 3 },
+        usr_private_camera: { TYPE: 'f', VALUE: [1], ACCESS: 3, RANGE: [{ MIN: 0, MAX: 1 }] },
+      } },
+    },
+  };
+  const treeB = {
+    FULL_PATH: '/',
+    CONTENTS: {
+      avatar: { CONTENTS: { change: { TYPE: 's', VALUE: ['avtr_initial'], ACCESS: 3 }, parameters: { CONTENTS: {} } } },
+      usercamera: { CONTENTS: {
+        FlySpeed: { TYPE: 'f', VALUE: [3], ACCESS: 3, RANGE: [{ MIN: 0.1, MAX: 15 }] },
+      } },
+    },
+  };
+  const fakeA = await fakeVrchat();
+  fakeA.setTree(treeA);
+  const fakeB = await fakeVrchat();
+  fakeB.setTree(treeB);
+  const runtime = createRuntime('--no-local-config');
+  await runtime.state.setOscQueryPeer(fakeA.peer);
+  const client = await connectInMemory(runtime);
+
+  const withoutCamera = panelStateSchema.parse(await call(client, 'ui_get_panel_state'));
+  expect(withoutCamera.cameraRanges).toBeUndefined();
+
+  const withCamera = panelStateSchema.parse(await call(client, 'ui_get_panel_state', { includeCamera: true }));
+  expect(withCamera.cameraRanges).toEqual({
+    '/usercamera/Zoom': [{ MIN: 20, MAX: 150 }],
+    '/usercamera/Exposure': [{ MIN: -10, MAX: 4, VALS: [null, 'ok'] }],
+    '/usercamera/FocalDistance': null,
+  });
+  expect(withCamera.cameraRanges).not.toHaveProperty('/usercamera/usr_private_camera');
+
+  expect(await client.callTool({ name: 'open_vrchat_panel', arguments: { tab: 'camera' } })).toMatchObject({
+    structuredContent: {
+      cameraRanges: {
+        '/usercamera/Zoom': [{ MIN: 20, MAX: 150 }],
+      },
+    },
+  });
+
+  // Same-peer refresh must drop cameraRanges removed from the OSCQuery tree.
+  fakeA.setTree({
+    FULL_PATH: '/',
+    CONTENTS: {
+      avatar: { CONTENTS: { change: { TYPE: 's', VALUE: ['avtr_initial'], ACCESS: 3 }, parameters: { CONTENTS: {} } } },
+      usercamera: { CONTENTS: {
+        Zoom: { TYPE: 'f', VALUE: [45], ACCESS: 3, RANGE: [{ MIN: 30, MAX: 120 }] },
+      } },
+    },
+  });
+  await runtime.state.refreshAvatar();
+  const afterSamePeerRefresh = panelStateSchema.parse(await call(client, 'ui_get_panel_state', { includeCamera: true }));
+  expect(afterSamePeerRefresh.cameraRanges).toEqual({
+    '/usercamera/Zoom': [{ MIN: 30, MAX: 120 }],
+  });
+
+  await runtime.state.setOscQueryPeer(fakeB.peer);
+  const afterPeerChange = panelStateSchema.parse(await call(client, 'ui_get_panel_state', { includeCamera: true }));
+  expect(afterPeerChange.cameraRanges).toEqual({
+    '/usercamera/FlySpeed': [{ MIN: 0.1, MAX: 15 }],
+  });
+
+  await runtime.state.setOscQueryPeer(null);
+  const afterDisconnect = panelStateSchema.parse(await call(client, 'ui_get_panel_state', { includeCamera: true }));
+  expect(afterDisconnect.cameraRanges).toEqual({});
 });

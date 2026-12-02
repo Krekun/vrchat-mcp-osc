@@ -135,7 +135,7 @@ Call `open_vrchat_panel` in an MCP Apps host to open the panel inline. Pass `tab
 
 - **Avatar & Params** provides local avatar switching at the top, current avatar info and quick emotes, and parameter search and paging. Editing requires confirmed write access.
 - **Camera & Dolly** controls camera modes, captures, common settings, and dolly playback or local export.
-- **Chatbox & Actions** defaults to Send immediately, validates message length and line count as you type, automatically toggles the VRChat typing indicator while typing (when direct server tool calls are supported), and offers single input taps.
+- **Chatbox & Actions** defaults to Send immediately (or Draft when `--chatbox-draft-by-default` is enabled), validates message length and line count as you type, automatically toggles the VRChat typing indicator while typing (when direct server tool calls are supported), and offers single input taps.
 - **Status & OSC** shows connection details and up to 50 recent OSC messages with chatbox values redacted.
 
 **Refresh** reads cached state. **Live** refreshes approximately every two seconds while the panel is visible and pauses after ten minutes of inactivity. **Stop All Inputs** has a reserved request slot. Use `--no-mcp-app` or `VRCHAT_MCP_NO_MCP_APP=true` to opt out.

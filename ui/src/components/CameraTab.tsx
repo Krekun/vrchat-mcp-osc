@@ -8,8 +8,34 @@ const toggles = [['Lock', 'Lock'], ['LocalPlayer', 'Local player'], ['RemotePlay
   ['Environment', 'Environment'], ['GreenScreen', 'Green screen'], ['LookAtMe', 'Look at me'],
   ['SmoothMovement', 'Smooth movement'], ['ShowUIInCamera', 'Show UI'], ['Flying', 'Flying'],
   ['ShowFocus', 'Show focus']] as const;
-const sliders = [['Zoom', 'Zoom', 0, 1], ['Exposure', 'Exposure', -1, 1], ['FocalDistance', 'Focal distance', 0, 1],
-  ['Aperture', 'Aperture', 0, 1], ['Saturation', 'Saturation', 0, 1], ['FlySpeed', 'Fly speed', 0, 1]] as const;
+export const cameraSliders = [
+  ['Zoom', 'Zoom', 20, 150, 0.5],
+  ['Exposure', 'Exposure', -10, 4, 0.1],
+  ['FocalDistance', 'Focal distance', 0, 10, 0.1],
+  ['Aperture', 'Aperture', 1.4, 32, 0.1],
+  ['Saturation', 'Saturation', 0, 100, 1],
+  ['FlySpeed', 'Fly speed', 0.1, 15, 0.1],
+] as const;
+
+export function resolveCameraSliderBounds(
+  range: unknown[] | null | undefined,
+  fallbackMin: number,
+  fallbackMax: number,
+  fallbackStep: number,
+): { min: number; max: number; step: number } {
+  const first = range?.[0];
+  if (first && typeof first === 'object' && !Array.isArray(first)) {
+    const entry = first as Record<string, unknown>;
+    const min = entry.MIN;
+    const max = entry.MAX;
+    if (typeof min === 'number' && typeof max === 'number' && Number.isFinite(min) && Number.isFinite(max) && min < max) {
+      if (min === fallbackMin && max === fallbackMax) return { min, max, step: fallbackStep };
+      const computed = (max - min) / 200;
+      return { min, max, step: Number.isFinite(computed) && computed > 0 ? computed : fallbackStep };
+    }
+  }
+  return { min: fallbackMin, max: fallbackMax, step: fallbackStep };
+}
 
 function CameraToggle({ label, value, write }: { label: string; value: boolean | undefined; write(next: boolean): Promise<boolean> }) {
   const [checked, setChecked] = useState(value ?? false);
@@ -24,7 +50,11 @@ function CameraToggle({ label, value, write }: { label: string; value: boolean |
   }} /> {label}</label>;
 }
 
-export function CameraTab({ camera, runTool }: { camera: PanelState['camera']; runTool: RunTool }) {
+export function CameraTab({ camera, cameraRanges, runTool }: {
+  camera: PanelState['camera'];
+  cameraRanges?: PanelState['cameraRanges'];
+  runTool: RunTool;
+}) {
   const reportedMode = camera?.['/usercamera/Mode'];
   const [mode, setMode] = useState(typeof reportedMode === 'number' ? String(reportedMode) : '');
   const [settingMode, setSettingMode] = useState(false);
@@ -62,11 +92,13 @@ export function CameraTab({ camera, runTool }: { camera: PanelState['camera']; r
         })}
       </div>
       <div class="slider-grid">
-        {sliders.map(([name, label, min, max]) => {
+        {cameraSliders.map(([name, label, fallbackMin, fallbackMax, fallbackStep]) => {
           const value = camera?.[`/usercamera/${name}`];
+          const bounds = resolveCameraSliderBounds(cameraRanges?.[`/usercamera/${name}`], fallbackMin, fallbackMax, fallbackStep);
           return <div class="setting" key={name}>
             <span>{label}</span>
-            <NumericControl label={label} slider value={typeof value === 'number' ? value : undefined} min={min} max={max} step={0.01}
+            <NumericControl label={label} slider value={typeof value === 'number' ? value : undefined}
+              min={bounds.min} max={bounds.max} step={bounds.step}
               onWrite={next => runTool('control_user_camera', { sliders: { [name]: next } }, { key: `camera:${name}` })} />
           </div>;
         })}
