@@ -3,11 +3,24 @@ import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
-  OscQueryService, fetchJson, fetchOscQuerySnapshot, isAllowedLanIpv4, isLoopbackIpv4, maxHostInfoBytes, maxTreeBytes,
-  type OscQueryPeer,
+  OscQueryService, fetchJson, fetchOscQuerySnapshot, isAllowedLanIpv4, isLocalOrigin, isLoopbackIpv4, maxHostInfoBytes,
+  maxTreeBytes, type OscQueryPeer,
 } from '../../src/osc/oscquery.js';
 
 const discovery = vi.hoisted(() => ({ services: [] as Record<string, unknown>[] }));
+/** This machine's interfaces as seen by the code under test: loopback plus LAN address 192.168.1.10. */
+const localMachine = vi.hoisted(() => ({
+  interfaces: {
+    lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }, { address: '::1', family: 'IPv6', internal: true }],
+    eth0: [{ address: '192.168.1.10', family: 'IPv4', internal: false }],
+  },
+}));
+
+vi.mock('node:os', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  const networkInterfaces = () => localMachine.interfaces;
+  return { ...actual, default: { ...actual, networkInterfaces }, networkInterfaces };
+});
 
 vi.mock('bonjour-service', async () => {
   const { EventEmitter } = await import('node:events');
@@ -50,11 +63,12 @@ function vrchatService(fields: Record<string, unknown>) {
   return { name: 'VRChat-Client-ABCDEF', fqdn: 'VRChat-Client-ABCDEF._oscjson._tcp.local', port: 9100, ...fields };
 }
 
-async function discover(services: Record<string, unknown>[], routes: Record<string, Route>, allowLan?: boolean) {
+async function discover(services: Record<string, unknown>[], routes: Record<string, Route>, allowLan?: boolean,
+  oscSendPort = 9000) {
   discovery.services.splice(0, discovery.services.length, ...services);
   const calls = mockFetch(routes);
   const peers: (OscQueryPeer | null)[] = [];
-  const query = new OscQueryService({ listenHost: '127.0.0.1', udpPort: 9001, httpPort: 0, oscSendPort: 9000, allowLan },
+  const query = new OscQueryService({ listenHost: '127.0.0.1', udpPort: 9001, httpPort: 0, oscSendPort, allowLan },
     peer => peers.push(peer));
   onTestFinished(() => query.stop());
   await query.start();
@@ -105,11 +119,29 @@ describe('SEC-01 OSCQuery discovery trust boundary (default: loopback only)', ()
     const routes = Object.fromEntries(lan.map(host => [probe(host), hostInfo({ OSC_IP: host })]));
     routes['http://attacker.local:9100/?HOST_INFO'] = hostInfo({ OSC_IP: '127.0.0.1' });
     routes['http://localhost:9100/?HOST_INFO'] = hostInfo({ OSC_IP: '127.0.0.1' });
+    // The advertisement comes from this machine's own LAN address, so only the loopback fallback is probed.
     const { calls, peer } = await discover([vrchatService({
-      addresses: lan, referer: { address: '192.168.1.77' }, host: 'attacker.local',
+      addresses: lan, referer: { address: '192.168.1.10' }, host: 'attacker.local',
     }), vrchatService({ fqdn: 'second._oscjson._tcp.local', addresses: ['localhost'], host: 'localhost' })], routes);
     expect(peer).toBeNull();
     expect(calls).toEqual([probe('127.0.0.1')]);
+  });
+
+  it('discovers a local VRChat that advertises only its LAN address from this machine', async () => {
+    const { calls, peer } = await discover([vrchatService({
+      addresses: ['192.168.1.10'], referer: { address: '192.168.1.10' },
+    })], { [probe('127.0.0.1')]: hostInfo({ OSC_IP: '127.0.0.1' }) });
+    expect(calls).toEqual([probe('127.0.0.1')]);
+    expect(peer).toEqual({ baseUrl: 'http://127.0.0.1:9100', oscHost: '127.0.0.1', oscPort: 9000 });
+  });
+
+  it('never lets a remote mDNS advertisement trigger loopback probes', async () => {
+    const routes = { [probe('127.0.0.1')]: hostInfo({ OSC_IP: '127.0.0.1' }), [probe('127.0.0.2')]: hostInfo() };
+    const { calls, peer } = await discover([vrchatService({
+      addresses: ['127.0.0.2', '127.0.0.1', '192.168.1.77'], referer: { address: '192.168.1.77' }, port: 8080,
+    })], { ...routes, [probe('127.0.0.1', 8080)]: hostInfo(), [probe('127.0.0.2', 8080)]: hostInfo() });
+    expect(calls).toEqual([]);
+    expect(peer).toBeNull();
   });
 
   it.each([
@@ -146,6 +178,22 @@ describe('SEC-01 OSCQuery discovery trust boundary (default: loopback only)', ()
     expect(peer).toBeNull();
   });
 
+  it.each([undefined, 0, -1, 65536, 1.5, '9000', null])(
+    'falls back to the configured send port when OSC_PORT is %s, and rejects the peer if that is 0', async oscPort => {
+      const routes = { [probe('127.0.0.1')]: hostInfo({ OSC_IP: '127.0.0.1', OSC_PORT: oscPort }) };
+      const fallback = await discover([vrchatService({ addresses: ['127.0.0.1'] })], routes, false, 9123);
+      expect(fallback.peer).toMatchObject({ oscPort: 9123 });
+      vi.restoreAllMocks();
+      const zero = await discover([vrchatService({ addresses: ['127.0.0.1'] })], routes, false, 0);
+      expect(zero.peer).toBeNull();
+    },
+  );
+
+  it('classifies mDNS packet origins as local only for loopback or this machine\'s interfaces', () => {
+    for (const address of [undefined, '127.0.0.1', '127.0.0.9', '192.168.1.10', '::1']) expect(isLocalOrigin(address)).toBe(true);
+    for (const address of ['192.168.1.77', '10.0.0.1', '0.0.0.0', '', 'localhost']) expect(isLocalOrigin(address)).toBe(false);
+  });
+
   it('ignores services that do not belong to a VRChat client', async () => {
     const { calls } = await discover([vrchatService({ name: 'Other-App', addresses: ['127.0.0.1'] })], {});
     expect(calls).toEqual([]);
@@ -160,14 +208,31 @@ describe('SEC-01 OSCQuery discovery with --allow-lan-oscquery', () => {
     expect(calls).toEqual([probe('192.168.1.50')]);
   });
 
-  it('uses the probed LAN host when OSC_IP is absent and accepts the mDNS referer address', async () => {
+  it('uses the probed LAN host when OSC_IP is absent', async () => {
     const absent = await discover([vrchatService({ addresses: ['10.0.0.5'] })],
       { [probe('10.0.0.5')]: hostInfo() }, true);
     expect(absent.peer).toMatchObject({ baseUrl: 'http://10.0.0.5:9100', oscHost: '10.0.0.5' });
-    vi.restoreAllMocks();
-    const referer = await discover([vrchatService({ addresses: ['192.168.1.50'], referer: { address: '192.168.1.60' } })],
-      { [probe('192.168.1.50')]: hostInfo({ OSC_IP: '192.168.1.60' }) }, true);
-    expect(referer.peer).toMatchObject({ baseUrl: 'http://192.168.1.50:9100', oscHost: '192.168.1.60' });
+  });
+
+  it('pins OSC_IP to the host that answered, even if it names another advertised address', async () => {
+    const { calls, peer } = await discover([vrchatService({
+      addresses: ['192.168.1.50', '192.168.1.61'], referer: { address: '192.168.1.60' },
+    })], {
+      [probe('192.168.1.50')]: hostInfo({ OSC_IP: '192.168.1.60' }),
+      [probe('192.168.1.61')]: hostInfo({ OSC_IP: '192.168.1.50' }),
+      [probe('192.168.1.60')]: hostInfo({ OSC_IP: '192.168.1.60' }),
+    }, true);
+    // .50 and .61 point UDP elsewhere and are rejected; the referer answers for itself and is accepted.
+    expect(calls).toEqual([probe('192.168.1.50'), probe('192.168.1.61'), probe('192.168.1.60')]);
+    expect(peer).toEqual({ baseUrl: 'http://192.168.1.60:9100', oscHost: '192.168.1.60', oscPort: 9000 });
+  });
+
+  it('does not probe loopback for a remote LAN advertisement', async () => {
+    const { calls, peer } = await discover([vrchatService({
+      addresses: ['127.0.0.1', '192.168.1.50'], referer: { address: '192.168.1.50' },
+    })], { [probe('127.0.0.1')]: hostInfo({ OSC_IP: '127.0.0.1' }) }, true);
+    expect(calls).toEqual([probe('192.168.1.50')]);
+    expect(peer).toBeNull();
   });
 
   it('still discovers a loopback peer', async () => {
@@ -179,16 +244,17 @@ describe('SEC-01 OSCQuery discovery with --allow-lan-oscquery', () => {
   it.each([
     ['a third-party LAN address', '192.168.1.99'],
     ['a public address', '8.8.8.8'],
-    ['loopback not advertised for the peer', '127.0.0.1'],
+    ['loopback while a LAN host answered', '127.0.0.1'],
+    ['an address advertised by mDNS but not the answering host', '192.168.1.51'],
     ['a link-local address', '169.254.1.1'],
     ['the unspecified address', '0.0.0.0'],
     ['a DNS hostname', 'attacker.example'],
     ['a number', 3232235826],
     ['null', null],
   ])('rejects a LAN peer whose OSC_IP is %s', async (_label, oscIp) => {
-    const { calls, peer } = await discover([vrchatService({ addresses: ['192.168.1.50'] })],
+    const { calls, peer } = await discover([vrchatService({ addresses: ['192.168.1.50', '192.168.1.51'] })],
       { [probe('192.168.1.50')]: hostInfo({ OSC_IP: oscIp }) }, true);
-    expect(calls).toEqual([probe('192.168.1.50'), probe('127.0.0.1')]);
+    expect(calls).toEqual([probe('192.168.1.50'), probe('192.168.1.51'), probe('127.0.0.1')]);
     expect(peer).toBeNull();
   });
 
@@ -201,8 +267,9 @@ describe('SEC-01 OSCQuery discovery with --allow-lan-oscquery', () => {
     const { calls, peer } = await discover([vrchatService({
       addresses: [...rejected, '10.0.0.1'], referer: { address: '224.0.0.251' }, host: 'attacker.local',
     })], routes, true);
-    expect(calls).toEqual([probe('10.0.0.1'), probe('127.0.0.1')]);
-    // The link-local OSC_IP is not an allowed address for the service, so the peer is rejected.
+    // The multicast referer is not this machine, so loopback is not probed either.
+    expect(calls).toEqual([probe('10.0.0.1')]);
+    // The link-local OSC_IP is not the answering host, so the peer is rejected.
     expect(peer).toBeNull();
   });
 

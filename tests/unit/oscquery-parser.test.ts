@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  fetchOscQuerySnapshot, maxRangeEntries, maxTreeDepth, maxTreeNodes, maxValueArrayLength, parseOscQueryTree,
+  fetchOscQuerySnapshot, maxPathLength, maxRangeEntries, maxTotalPathBytes, maxTreeDepth, maxTreeNodes,
+  maxValueArrayLength, parseOscQueryTree,
 } from '../../src/osc/oscquery.js';
 import { avatarTree } from '../helpers/fake-vrchat.js';
 import { fakeVrchat } from '../helpers/fixtures.js';
@@ -98,5 +99,52 @@ describe('OSCQuery tree bounds', () => {
     expect(() => parseOscQueryTree({ VALUE: Array(100_000).fill(0) })).toThrow(/VALUE/);
     expect(() => parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: '/dolly/Zoom', TYPE: 'f', VALUE: [0],
       RANGE: Array(maxRangeEntries + 1).fill({ MIN: 0 }) } } })).toThrow(/RANGE array exceeded 16/);
+  });
+
+  it('bounds individual OSC address lengths from FULL_PATH and CONTENTS keys', () => {
+    const okName = 'n'.repeat(maxPathLength - '/avatar/parameters/'.length);
+    expect(parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: `/avatar/parameters/${okName}`, TYPE: 'f', VALUE: [1] } } })
+      .parameters.has(okName)).toBe(true);
+    expect(() => parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: `/avatar/parameters/${okName}x`, TYPE: 'f', VALUE: [1] } } }))
+      .toThrow(/path exceeded 512 characters/);
+    expect(() => parseOscQueryTree({ CONTENTS: { ['k'.repeat(maxPathLength)]: { TYPE: 'f', VALUE: [1] } } }))
+      .toThrow(/path exceeded 512 characters/);
+    // Long derived paths are rejected before the child string is built, even for malformed children.
+    expect(() => parseOscQueryTree({ CONTENTS: { ['k'.repeat(1_000_000)]: null } })).toThrow(/path exceeded/);
+  });
+
+  it('bounds cumulative expanded path bytes against long-parent amplification', () => {
+    // A ~500 character parent with ~600 one-letter children is tiny JSON but ~300 KB of expanded addresses.
+    const parent = `/avatar/parameters/${'p'.repeat(480)}`;
+    const children = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [index.toString(36), { TYPE: 'f', VALUE: [0] }]));
+    const tree = { CONTENTS: { a: { FULL_PATH: parent, CONTENTS: children } } };
+    expect(JSON.stringify(tree).length).toBeLessThan(32 * 1024);
+    expect(() => parseOscQueryTree(tree)).toThrow(/paths exceeded 262144 bytes in total/);
+    // Explicit FULL_PATH values are counted too.
+    const explicit = { CONTENTS: Object.fromEntries(Array.from({ length: 600 }, (_, index) =>
+      [`c${index}`, { FULL_PATH: `${parent}/${index}`, TYPE: 'f', VALUE: [0] }])) };
+    expect(() => parseOscQueryTree(explicit)).toThrow(/in total/);
+    // Realistic trees stay well within the budget.
+    expect(maxTotalPathBytes).toBe(256 * 1024);
+    expect(() => parseOscQueryTree({ CONTENTS: { avatar: { CONTENTS: { parameters: { CONTENTS: Object.fromEntries(
+      Array.from({ length: 2000 }, (_, index) => [`FaceTracking/v2/Param${index}`, { TYPE: 'f', VALUE: [0] }])) } } } } }))
+      .not.toThrow();
+  });
+
+  it('sanitizes RANGE entries to plain bounded MIN, MAX and VALS', () => {
+    const deep: Record<string, unknown> = {};
+    let cursor = deep;
+    for (let level = 0; level < 1000; level++) cursor = (cursor.next = {}) as Record<string, unknown>;
+    const snapshot = parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: '/avatar/parameters/R', TYPE: 'ff', VALUE: [0, 0], RANGE: [
+      { MIN: 0, MAX: 1, VALS: [0, 'a', true, { x: 1 }], nested: deep, toJSON: 'x' },
+      { MIN: '0', MAX: Infinity },
+      [1, 2],
+      null,
+      'text',
+    ] } } });
+    expect(snapshot.parameters.get('R')?.range).toEqual([{ MIN: 0, MAX: 1, VALS: [0, 'a', true, null] }, {}, null, null, null]);
+    expect(() => JSON.stringify(snapshot.parameters.get('R'))).not.toThrow();
+    expect(() => parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: '/dolly/Zoom', TYPE: 'f', VALUE: [0],
+      RANGE: [{ VALS: Array(maxValueArrayLength + 1).fill(0) }] } } })).toThrow(/RANGE VALS exceeded 64/);
   });
 });
