@@ -20,7 +20,7 @@ const sliders = z.strictObject({
   Aperture: slider('Depth-of-field aperture f-stop (VRChat range 1.4 to 32, default 15)'),
   Hue: slider('Greenscreen hue in degrees (VRChat range 0 to 360)'),
   Saturation: slider('Greenscreen saturation percentage (VRChat range 0 to 100, default 100)'),
-  Lightness: slider('Greenscreen lightness percentage (VRChat range 0 to 100)'),
+  Lightness: slider('Greenscreen lightness (VRChat 2025.3.3 docs range 0 to 50, percentage-like slider)'),
   LookAtMeXOffset: slider('Look-At-Me horizontal offset (VRChat range -25 to 25)'),
   LookAtMeYOffset: slider('Look-At-Me vertical offset (VRChat range -25 to 25)'),
   FlySpeed: slider('Camera fly speed (VRChat range 0.1 to 15, default 3)'),

@@ -30,7 +30,7 @@ export function resolveCameraSliderBounds(
     const max = entry.MAX;
     if (typeof min === 'number' && typeof max === 'number' && Number.isFinite(min) && Number.isFinite(max) && min < max) {
       if (min === fallbackMin && max === fallbackMax) return { min, max, step: fallbackStep };
-      const computed = Number(((max - min) / 200).toPrecision(3));
+      const computed = (max - min) / 200;
       return { min, max, step: Number.isFinite(computed) && computed > 0 ? computed : fallbackStep };
     }
   }

@@ -212,6 +212,22 @@ it('propagates sanitized cameraRanges when includeCamera is true and clears them
     },
   });
 
+  // Same-peer refresh must drop cameraRanges removed from the OSCQuery tree.
+  fakeA.setTree({
+    FULL_PATH: '/',
+    CONTENTS: {
+      avatar: { CONTENTS: { change: { TYPE: 's', VALUE: ['avtr_initial'], ACCESS: 3 }, parameters: { CONTENTS: {} } } },
+      usercamera: { CONTENTS: {
+        Zoom: { TYPE: 'f', VALUE: [45], ACCESS: 3, RANGE: [{ MIN: 30, MAX: 120 }] },
+      } },
+    },
+  });
+  await runtime.state.refreshAvatar();
+  const afterSamePeerRefresh = panelStateSchema.parse(await call(client, 'ui_get_panel_state', { includeCamera: true }));
+  expect(afterSamePeerRefresh.cameraRanges).toEqual({
+    '/usercamera/Zoom': [{ MIN: 30, MAX: 120 }],
+  });
+
   await runtime.state.setOscQueryPeer(fakeB.peer);
   const afterPeerChange = panelStateSchema.parse(await call(client, 'ui_get_panel_state', { includeCamera: true }));
   expect(afterPeerChange.cameraRanges).toEqual({

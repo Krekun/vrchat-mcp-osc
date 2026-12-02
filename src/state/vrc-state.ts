@@ -309,6 +309,7 @@ export class VrcState {
     if (snapshot.avatarName) this.queryName = sanitizeName(snapshot.avatarName);
     this.queryParameters = snapshot.parameters;
     this.applyParameters();
+    this.cameraRanges.clear();
     for (const [address, parameter] of snapshot.cameraParameters) {
       if (!this.liveCamera.has(address)) this.cameraState.set(address, parameter.value);
       this.cameraRanges.set(address, parameter.range);

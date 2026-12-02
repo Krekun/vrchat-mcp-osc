@@ -58,6 +58,7 @@ export function ControlPanel({ app }: { app: App }) {
   const [tab, setTab] = useState<PanelTab>('avatar');
   const [initial, setInitial] = useState<OpenPanel>();
   const [snapshot, setSnapshot] = useState<{ state: PanelState; query: PanelQuery }>();
+  const [lastCamera, setLastCamera] = useState<{ camera?: PanelState['camera']; cameraRanges?: PanelState['cameraRanges'] }>();
   const [host, setHost] = useState<McpUiHostContext>();
   const [ready, setReady] = useState(false);
   // Decided after connecting: direct tools/call, actions relayed through chat, or read-only.
@@ -102,6 +103,9 @@ export function ControlPanel({ app }: { app: App }) {
       lastState.current = next;
       visibleGeneration.current = next.avatarGeneration;
       setSnapshot({ state: next, query: request });
+      if (next.camera !== undefined || next.cameraRanges !== undefined) {
+        setLastCamera({ camera: next.camera, cameraRanges: next.cameraRanges });
+      }
       setSnapshotError('');
     } catch (error) {
       if (!active.current || isCancelled(error) || !order.isCurrent(seq)) return;
@@ -278,10 +282,13 @@ export function ControlPanel({ app }: { app: App }) {
   }
 
   const state = snapshot?.state;
+  const initialPanel = isPanelState(initial) ? initial : undefined;
   // Without direct tool calls the panel never refreshes, so it falls back to the state sent with the open result.
-  const opened = !toolsAvailable && isPanelState(initial) ? initial : undefined;
+  const opened = !toolsAvailable ? initialPanel : undefined;
   const avatarState = snapshot?.query.search === query.search && snapshot?.query.offset === query.offset &&
     snapshot?.query.writableOnly === query.writableOnly ? state : opened;
+  const camera = state?.camera ?? lastCamera?.camera ?? initialPanel?.camera;
+  const cameraRanges = state?.cameraRanges ?? lastCamera?.cameraRanges ?? initialPanel?.cameraRanges;
   const data = state ?? initial;
   const caps = ready ? app.getHostCapabilities() : undefined;
   async function toggleFullscreen() {
@@ -357,8 +364,8 @@ export function ControlPanel({ app }: { app: App }) {
           limit={pageSize} loading={loading} runTool={runTool} refresh={() => void refresh().catch(() => {})} reloadLocal={reloadLocal}
           setOffset={setOffset} setSearch={value => { setOffset(0); setSearch(value); }}
           setWritableOnly={value => { setOffset(0); setWritableOnly(value); }} />}
-        {tab === 'camera' && <CameraTab camera={state?.camera ?? opened?.camera} cameraRanges={state?.cameraRanges ?? opened?.cameraRanges} runTool={runTool} />}
-        {tab === 'chatbox' && <ChatboxTab runTool={runTool} directTools={toolsAvailable} draftByDefault={data?.status.chatboxDraftByDefault ?? false} />}
+        {tab === 'camera' && <CameraTab camera={camera} cameraRanges={cameraRanges} runTool={runTool} />}
+        {tab === 'chatbox' && <ChatboxTab runTool={runTool} directTools={toolsAvailable} draftByDefault={data?.status.chatboxDraftByDefault} />}
         {tab === 'status' && <StatusTab status={data?.status} recent={state?.recentOsc} />}
       </fieldset>
     </section>

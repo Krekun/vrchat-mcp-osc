@@ -46,7 +46,7 @@ function ParameterRow({ parameter, generation, runTool }: { parameter: Parameter
     {editable && type === 'Bool' ? <input type="checkbox" aria-label={name} checked={checked} disabled={pending}
       onChange={event => void toggle(event.currentTarget.checked)} /> :
       editable && numeric ? <NumericControl label={name} value={typeof value === 'number' ? value : undefined}
-        slider={type === 'Float'} min={min} max={max} step={type === 'Int' ? 1 : (max - min) / 200 || 0.01}
+        slider={type === 'Float'} integer={type === 'Int'} min={min} max={max} step={type === 'Int' ? 1 : (max - min) / 200 || 0.01}
         onWrite={next => write(next, type === 'Float')} /> : <output>{formatValue(value)}</output>}
   </li>;
 }
