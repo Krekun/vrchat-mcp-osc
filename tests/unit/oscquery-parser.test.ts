@@ -106,9 +106,9 @@ describe('OSCQuery tree bounds', () => {
     expect(parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: `/avatar/parameters/${okName}`, TYPE: 'f', VALUE: [1] } } })
       .parameters.has(okName)).toBe(true);
     expect(() => parseOscQueryTree({ CONTENTS: { a: { FULL_PATH: `/avatar/parameters/${okName}x`, TYPE: 'f', VALUE: [1] } } }))
-      .toThrow(/path exceeded 512 characters/);
+      .toThrow(/path exceeded 512 bytes/);
     expect(() => parseOscQueryTree({ CONTENTS: { ['k'.repeat(maxPathLength)]: { TYPE: 'f', VALUE: [1] } } }))
-      .toThrow(/path exceeded 512 characters/);
+      .toThrow(/path exceeded 512 bytes/);
     // Long derived paths are rejected before the child string is built, even for malformed children.
     expect(() => parseOscQueryTree({ CONTENTS: { ['k'.repeat(1_000_000)]: null } })).toThrow(/path exceeded/);
   });

@@ -18,9 +18,9 @@ export const maxTreeDepth = 32;
 export const maxValueArrayLength = 64;
 /** Maximum number of entries accepted in a node's RANGE array. */
 export const maxRangeEntries = 16;
-/** Maximum length of a single OSC address (FULL_PATH or path derived from CONTENTS keys). */
+/** Maximum UTF-8 byte length of a single OSC address (FULL_PATH or path derived from CONTENTS keys). */
 export const maxPathLength = 512;
-/** Maximum cumulative length of every visited node's OSC address, bounding path amplification. */
+/** Maximum cumulative UTF-8 bytes of every queued or visited OSC address, bounding path amplification. */
 export const maxTotalPathBytes = 256 * 1024;
 
 export const avatarParameterPrefix = '/avatar/parameters/';
@@ -91,15 +91,20 @@ function sanitizeRangeEntry(value: unknown): Record<string, number | OscScalar[]
 export function parseOscQueryTree(rootNode: unknown): OscQuerySnapshot {
   if (!asRecord(rootNode)) throw new Error('Invalid OSCQuery root node.');
   const snapshot: OscQuerySnapshot = { avatarId: null, avatarName: null, parameters: new Map(), cameraParameters: new Map() };
-  const pending: { value: unknown; path: string; depth: number }[] = [{ value: rootNode, path: '/', depth: 0 }];
+  const pending: { value: unknown; path: string; pathBytes: number; depth: number }[] =
+    [{ value: rootNode, path: '/', pathBytes: 1, depth: 0 }];
   const seen = new WeakSet<object>();
   let nodeCount = 1;
-  let pathBytes = 0;
-  const checkPath = (path: string) => {
-    if (path.length > maxPathLength) throw new Error(`OSCQuery path exceeded ${maxPathLength} characters.`);
-    pathBytes += path.length;
-    if (pathBytes > maxTotalPathBytes) throw new Error(`OSCQuery paths exceeded ${maxTotalPathBytes} bytes in total.`);
+  // Every address is charged in UTF-8 bytes before it is built or queued, including addresses of
+  // malformed children, so the expanded paths can never outgrow the budget.
+  let totalPathBytes = 1;
+  const pathTooLong = () => new Error(`OSCQuery path exceeded ${maxPathLength} bytes.`);
+  const charge = (bytes: number) => {
+    totalPathBytes += bytes;
+    if (totalPathBytes > maxTotalPathBytes) throw new Error(`OSCQuery paths exceeded ${maxTotalPathBytes} bytes in total.`);
   };
+  /** UTF-8 byte length, or Infinity once the string is certainly longer than maxPathLength. */
+  const utf8Bytes = (text: string) => text.length > maxPathLength ? Infinity : Buffer.byteLength(text, 'utf8');
   while (pending.length) {
     const entry = pending.pop();
     if (!entry) break;
@@ -112,8 +117,16 @@ export function parseOscQueryTree(rootNode: unknown): OscQuerySnapshot {
     if (Array.isArray(node.RANGE) && node.RANGE.length > maxRangeEntries) {
       throw new Error(`OSCQuery RANGE array exceeded ${maxRangeEntries} entries.`);
     }
-    const address = typeof node.FULL_PATH === 'string' && node.FULL_PATH.startsWith('/') ? node.FULL_PATH : entry.path;
-    checkPath(address);
+    let address = entry.path;
+    let addressBytes = entry.pathBytes;
+    if (typeof node.FULL_PATH === 'string' && node.FULL_PATH.startsWith('/')) {
+      const fullPathBytes = utf8Bytes(node.FULL_PATH);
+      if (fullPathBytes > maxPathLength) throw pathTooLong();
+      // The queued path was already charged; an override only costs what it adds beyond that.
+      if (fullPathBytes > addressBytes) charge(fullPathBytes - addressBytes);
+      address = node.FULL_PATH;
+      addressBytes = fullPathBytes;
+    }
     const values = Array.isArray(node.VALUE) ? node.VALUE.map(readScalar) : [];
     const first = values[0];
     if (address === '/avatar/change' && typeof first === 'string') snapshot.avatarId = first;
@@ -132,15 +145,16 @@ export function parseOscQueryTree(rootNode: unknown): OscQuerySnapshot {
     const contents = asRecord(node.CONTENTS);
     if (!contents) continue;
     const depth = entry.depth + 1;
-    const parentPath = address.replace(/\/$/, '');
+    const parentPath = address.endsWith('/') ? address.slice(0, -1) : address;
+    const parentBytes = address.endsWith('/') ? addressBytes - 1 : addressBytes;
     for (const name in contents) {
       if (!Object.hasOwn(contents, name)) continue;
       if (depth > maxTreeDepth) throw new Error(`OSCQuery tree exceeded the maximum depth of ${maxTreeDepth}.`);
       if (++nodeCount > maxTreeNodes) throw new Error(`OSCQuery tree exceeded ${maxTreeNodes} nodes.`);
-      if (parentPath.length + 1 + name.length > maxPathLength) {
-        throw new Error(`OSCQuery path exceeded ${maxPathLength} characters.`);
-      }
-      pending.push({ value: contents[name], path: `${parentPath}/${name}`, depth });
+      const childBytes = parentBytes + 1 + utf8Bytes(name);
+      if (childBytes > maxPathLength) throw pathTooLong();
+      charge(childBytes);
+      pending.push({ value: contents[name], path: `${parentPath}/${name}`, pathBytes: childBytes, depth });
     }
   }
   return snapshot;
@@ -195,28 +209,34 @@ export function isLoopbackIpv4(value: unknown): value is string {
 }
 
 /**
- * True for IPv4 literals that may be probed when LAN OSCQuery discovery is enabled: excludes
- * 0.0.0.0/8, link-local 169.254.0.0/16, multicast 224.0.0.0/4, reserved 240.0.0.0/4 and broadcast.
+ * True for IPv4 literals that may be probed when LAN OSCQuery discovery is enabled: private
+ * RFC 1918 ranges (10/8, 172.16/12, 192.168/16), carrier-grade NAT 100.64/10 and loopback 127/8.
+ * Public unicast, 0/8, link-local, multicast, reserved and broadcast addresses are rejected.
  */
 export function isAllowedLanIpv4(value: unknown): value is string {
   if (!isIpv4(value)) return false;
   const [first = 0, second = 0] = value.split('.').map(Number);
-  if (first === 0) return false;
-  if (first === 169 && second === 254) return false;
-  return first < 224;
+  return first === 10 || first === 127 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) ||
+    (first === 100 && second >= 64 && second <= 127);
 }
 
 const isValidPort = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
 
+/** A snapshot of this machine's interface addresses. */
+export function localInterfaceAddresses(): Set<string> {
+  return new Set(Object.values(networkInterfaces()).flatMap(entries => entries?.map(entry => entry.address) ?? []));
+}
+
 /**
- * True when an mDNS packet's source address (bonjour `referer`) is this machine: loopback or one of
- * its own interface addresses. A missing referer is treated as local (it is always set for packets
- * received from the network). Only local advertisements may lead to probes of loopback addresses.
+ * True when an mDNS packet's UDP source address (bonjour `referer`) is this machine: loopback or one
+ * of its own interface addresses. A missing referer is treated as local (bonjour sets it for every
+ * packet received from the network). Only local advertisements may lead to probes of loopback.
  */
-export function isLocalOrigin(address: string | undefined): boolean {
-  if (address === undefined || isLoopbackIpv4(address)) return true;
-  return Object.values(networkInterfaces()).some(entries => entries?.some(entry => entry.address === address) ?? false);
+export function isLocalOrigin(address: string | undefined, localAddresses = localInterfaceAddresses()): boolean {
+  return address === undefined || isLoopbackIpv4(address) || localAddresses.has(address);
 }
 
 const node = (path: string, access: number, contents?: Record<string, unknown>, type?: string) => ({
@@ -363,11 +383,12 @@ export class OscQueryService {
     }
     const allowLan = this.options.allowLan === true;
     const allowedHost = allowLan ? isAllowedLanIpv4 : isLoopbackIpv4;
+    const localAddresses = localInterfaceAddresses();
     for (const service of services.values()) {
       if (this.abort.signal.aborted) return;
       if (!isValidPort(service.port)) continue;
       // A remote mDNS advertisement must never steer HTTP probes at this machine's loopback services.
-      const localOrigin = isLocalOrigin(service.referer?.address);
+      const localOrigin = isLocalOrigin(service.referer?.address, localAddresses);
       // Only IPv4 literals are probed; advertised DNS hostnames (service.host) are never resolved.
       const advertised = [...(service.addresses ?? []), service.referer?.address]
         .filter(allowedHost).filter(host => localOrigin || !isLoopbackIpv4(host));
