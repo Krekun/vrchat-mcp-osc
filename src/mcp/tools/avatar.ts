@@ -46,7 +46,8 @@ export function registerAvatarTools(server: McpServer, state: VrcState): void {
   registerTool(server, 'set_avatar_parameters', {
     title: 'Set avatar parameters',
     description: 'Set one or more Bool, Int or Float parameters. Optionally wait for matching OSC echoes.',
-    inputSchema: z.object({ parameters: z.array(parameterUpdate).min(1), confirmTimeoutMs: timeout.nonnegative().default(0),
+    inputSchema: z.object({ parameters: z.array(parameterUpdate).min(1).max(100),
+      confirmTimeoutMs: timeout.nonnegative().max(30_000).default(0),
       expectedAvatarGeneration: z.number().int().nonnegative().optional() }),
     outputSchema: z.object({ results: z.array(parameterDelivery) }),
     annotations: { idempotentHint: true },
@@ -98,7 +99,7 @@ export function registerAvatarTools(server: McpServer, state: VrcState): void {
     title: 'Change avatar',
     description: 'Send an avatar change request and wait until VRChat actually starts loading the avatar. ' +
       'Fails if VRChat only echoes the ID without loading it, which happens for invalid or unavailable avatar IDs.',
-    inputSchema: z.object({ avatarId: avatarIdSchema, timeoutMs: timeout.positive().default(5000) }),
+    inputSchema: z.object({ avatarId: avatarIdSchema, timeoutMs: timeout.positive().max(60_000).default(5000) }),
     outputSchema: z.object({ avatarId: avatarIdSchema, bytes: z.number(), deliveryStatus: deliveryStatusSchema }),
     annotations: { destructiveHint: false },
   }, async ({ avatarId, timeoutMs }, context) => {
