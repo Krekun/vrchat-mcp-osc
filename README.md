@@ -1,16 +1,17 @@
 # VRChat MCP OSC
 
-`vrchat-mcp-osc` is a Model Context Protocol (MCP) server that bridges AI assistants (Claude Desktop, Claude Code, Codex, Google Antigravity, etc.) with a running VRChat client over OSC/UDP and OSCQuery. It runs as a single Node.js process and requires zero VRChat account credentials. It exposes **17 standard tools**, **1 opt-in raw OSC tool**, **5 JSON resources**, and **2 resource templates**. The bundled MCP App adds two tools and one HTML resource by default.
+`vrchat-mcp-osc` is a Model Context Protocol (MCP) server that bridges AI assistants (Claude Desktop, Claude Code, Codex, Google Antigravity, etc.) with a running VRChat client over OSC/UDP and OSCQuery. It runs as a single Node.js process and requires zero VRChat account credentials. It exposes **20 standard tools**, **1 opt-in raw OSC tool**, **6 JSON resources**, and **2 resource templates**. The bundled MCP App adds two tools and one HTML resource by default.
 
 ## Key Features
 
 - **MCP App** with avatar, camera, chatbox, and OSC controls in supporting hosts. Run `open_vrchat_panel` to open it.
 - **Avatar Control**: Inspect current avatar info, list parameters with live types/values/writability, set single or multiple parameters (Bool/Int/Float), trigger emotes, and switch avatars.
-- **Movement & Input**: Move (`forward`/`backward`/`left`/`right`), look (`left`/`right`), set analog input axes, tap/hold controller buttons (`Jump`, `Voice`, `QuickMenuToggleLeft`, etc.), or stop all active inputs immediately.
+- **Movement & Input**: Move (`forward`/`backward`/`left`/`right`), look (`left`/`right`), set analog input axes (including `LookVertical` and the left-hand `UseAxisLeft`/`GrabAxisLeft`), tap/hold controller buttons (`Jump`, `Voice`, `QuickMenuToggleLeft`, etc.), or stop all active inputs immediately.
 - **Chatbox**: Send messages or populate drafts with 144-character / 9-line validation, notification sound toggle, typing indicator, and leaky-bucket rate limiting.
 - **User Camera & Camera Dolly**: Control camera mode, pose, capture/delayed capture, toggles (`GreenScreen`, `LookAtMe`, `Flying`, etc.), sliders (`Zoom`, `Aperture`, `Exposure`, etc.), and Dolly playback/import/export.
-- **OSC Trackers**: Send position and rotation data to VRChat trackers (`1`–`8` and `head`).
-- **Automatic Discovery & Live State**: Uses OSCQuery (mDNS + HTTP) to discover VRChat automatically and read live parameter metadata and `/avatar/name` without waiting for an avatar switch.
+- **OSC Trackers, Eye & Face Tracking**: Send position and rotation data to VRChat trackers (`1`–`8` and `head`), eyelid closure and gaze through all six `/tracking/eye/*` endpoints, and Unified Expressions blobs to `/tracking/face/v1` (with `/avatar/avatarfullfacetracking` support reported per avatar).
+- **VR System Poses**: Advertises `/tracking/vrsystem` over OSCQuery so VRChat sends head and wrist poses, exposed as `vrchat://tracking/vrsystem`.
+- **Automatic Discovery & Live State**: Uses OSCQuery (mDNS + HTTP) to discover VRChat automatically and read live parameter metadata and `/avatar/name` without waiting for an avatar switch. `refresh_oscquery` re-runs discovery on demand.
 - **Privacy-First Single Process**: single-profile local config loading, and redacted `stderr` logging.
 
 ---
@@ -241,7 +242,8 @@ Successful calls return both text and structured JSON. For avatar writes, `sent`
 | Tool | Purpose and main arguments |
 | --- | --- |
 | `get_connection_status` | OSC endpoints, OSCQuery discovery, active profile, and timestamp of the latest incoming OSC message. |
-| `get_current_avatar` | Current avatar ID, name, source, and parameter count. |
+| `refresh_oscquery` | Re-run OSCQuery discovery and re-read the VRChat tree, then return `status` and `avatar`. |
+| `get_current_avatar` | Current avatar ID, name, source, `fullFaceTracking` (native face tracking support, `null` until reported), and parameter count. |
 | `list_avatar_parameters` | Filter and page current parameters with `search`, `writableOnly`, `limit`, and `offset`. |
 | `set_avatar_parameters` | Set Bool, Int, or Float values using `parameters: [{name, value}]` and optional `confirmTimeoutMs`. Pass `expectedAvatarGeneration` to reject writes after an avatar reload. |
 | `set_avatar_emote` | Write `VRCEmote` with an integer `emote` from 0 to 8. |
@@ -249,7 +251,7 @@ Successful calls return both text and structured JSON. For avatar writes, `sent`
 | `change_avatar` | Request `avatarId` and await confirmation for up to `timeoutMs` (default 5,000). |
 | `move_avatar` | Hold `direction` (forward, backward, left, right) for `duration` (0.05–10 seconds). |
 | `look_avatar` | Hold `direction` (left or right) for `duration` (0.05–10 seconds). |
-| `set_input_axis` | Set an `axis`, such as `Vertical` or `LookHorizontal`, to a `value` from −1 to 1. |
+| `set_input_axis` | Set an `axis` to a `value` from −1 to 1: `Vertical`, `Horizontal`, `LookHorizontal`, `LookVertical`, `UseAxisRight`, `GrabAxisRight`, `UseAxisLeft`, `GrabAxisLeft`, `MoveHoldFB`, `SpinHoldCwCcw`, `SpinHoldUD`, or `SpinHoldLR`. |
 | `trigger_input_button` | Tap, press, or release a `button`, such as `Jump`, `Voice`, or `QuickMenuToggleLeft`. Taps use `durationMs` (50–1,000, default 100). |
 | `stop_all_inputs` | Release tracked buttons and reset tracked axes to zero. |
 | `send_chatbox_message` | Send or draft a `message` with `send_immediately`, `notification`, and optional `truncate`. The limit is 144 Unicode code points and 9 lines. |
@@ -257,6 +259,8 @@ Successful calls return both text and structured JSON. For avatar writes, `sent`
 | `control_user_camera` | Set `mode`, `pose`, `toggles`, or `sliders`, or request a capture or close `action`. |
 | `control_camera_dolly` | `play`, `stop`, `play_delayed`, `import`, `export`, or `export_local` via `action`. Supply `delaySeconds` for delayed play and `filePath` for import. VRChat resolves file paths. |
 | `set_osc_tracker` | Set `position` in meters and/or `rotation` in degrees for `target` 1–8 or `head`. |
+| `set_osc_eye_tracking` | Set `eyesClosedAmount` (0–1, `/tracking/eye/EyesClosedAmount`) and/or `eyeLook` with `mode` `centerPitchYaw`, `centerPitchYawDist`, `centerVec`, `centerVecFull`, `leftRightPitchYaw`, or `leftRightVec` (the matching `/tracking/eye/*` endpoint). |
+| `set_osc_face_tracking` | Send a Base64 Unified Expressions blob `data` (1–60,000 bytes decoded) to `/tracking/face/v1`. |
 
 With `--allow-raw-osc`, `send_osc_message` sends an `address` and typed `args`. The address must start with an allowed prefix. Argument tags are `i` (int32), `f` (float32), `s` (string), `b` (base64 blob), and `T`/`F` (booleans).
 
@@ -269,9 +273,10 @@ With the MCP App enabled, `open_vrchat_panel` returns the initial view and a tex
 | URI or template | Content |
 | --- | --- |
 | `vrchat://status` | OSC connection and active profile status |
-| `vrchat://avatar/current` | Current avatar identity and source |
+| `vrchat://avatar/current` | Current avatar identity, source, and native face tracking support |
 | `vrchat://avatar/parameters` | Current avatar parameters |
 | `vrchat://camera/state` | Latest observed camera and dolly values |
+| `vrchat://tracking/vrsystem` | Latest `/tracking/vrsystem/*` head and wrist poses (`[x, y, z, pitch, yaw, roll]`), up to 64 addresses |
 | `vrchat://osc/recent` | Up to 200 incoming OSC messages, with chatbox values redacted |
 | `vrchat://avatar/parameters/{name}` | One parameter. Encode slashes in the name, for example `FT%2Fv2%2FEyeLeft`. |
 | `vrchat://avatars/{avatarId}` | Local avatar configuration from the selected profile |

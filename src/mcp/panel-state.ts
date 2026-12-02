@@ -15,7 +15,7 @@ export const panelSnapshotSchema = z.object({
   }),
   avatar: z.object({
     id: z.string().nullable(), name: z.string().nullable(), parameterCount: z.number(),
-    source: z.enum(['oscquery', 'osc-event', 'local-config', 'unknown']),
+    source: z.enum(['oscquery', 'osc-event', 'local-config', 'unknown']), fullFaceTracking: z.boolean().nullable(),
   }),
 });
 export const panelStateSchema = panelSnapshotSchema.extend({

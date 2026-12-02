@@ -3,8 +3,9 @@ import type { OscSender } from './vrc-state.js';
 
 export const moveButtons = { forward: 'MoveForward', backward: 'MoveBackward', left: 'MoveLeft', right: 'MoveRight' } as const;
 export const lookButtons = { left: 'LookLeft', right: 'LookRight' } as const;
-export const inputAxes = ['Vertical', 'Horizontal', 'LookHorizontal', 'UseAxisRight', 'GrabAxisRight',
-  'MoveHoldFB', 'SpinHoldCwCcw', 'SpinHoldUD', 'SpinHoldLR'] as const;
+// LookVertical and the left-hand axes have no movement group, so they combine freely with other axes.
+export const inputAxes = ['Vertical', 'Horizontal', 'LookHorizontal', 'LookVertical', 'UseAxisRight', 'GrabAxisRight',
+  'UseAxisLeft', 'GrabAxisLeft', 'MoveHoldFB', 'SpinHoldCwCcw', 'SpinHoldUD', 'SpinHoldLR'] as const;
 export const inputButtons = ['Jump', 'Voice', 'Run', 'ComfortLeft', 'ComfortRight', 'DropRight', 'UseRight',
   'GrabRight', 'DropLeft', 'UseLeft', 'GrabLeft', 'PanicButton', 'QuickMenuToggleLeft', 'QuickMenuToggleRight', 'AFKToggle'] as const;
 

@@ -140,8 +140,8 @@ it('warns and keeps the original contract when the bundled HTML is missing', asy
   const runtime = new FreshServer(parseCliArgs(['--no-local-config'], {}));
   onTestFinished(() => runtime.shutdown());
   const client = await connectInMemory(runtime);
-  expect((await client.listTools()).tools).toHaveLength(17);
-  expect((await client.listResources()).resources).toHaveLength(5);
+  expect((await client.listTools()).tools).toHaveLength(20);
+  expect((await client.listResources()).resources).toHaveLength(6);
   expect(warn).toHaveBeenCalledWith(expect.stringMatching(/bundled MCP App HTML is unavailable/));
 });
 

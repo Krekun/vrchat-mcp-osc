@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  fetchOscQuerySnapshot, maxPathLength, maxRangeEntries, maxTotalPathBytes, maxTreeDepth, maxTreeNodes,
+  fetchOscQuerySnapshot, isVrSystemAddress, maxPathLength, maxRangeEntries, maxTotalPathBytes, maxTreeDepth, maxTreeNodes,
   maxValueArrayLength, parseOscQueryTree,
 } from '../../src/osc/oscquery.js';
 import { avatarTree } from '../helpers/fake-vrchat.js';
@@ -44,6 +44,28 @@ describe('OSCQuery snapshots', () => {
     expect(snapshot.parameters.get('Switch')).toMatchObject({ value: false, writable: false });
     expect(snapshot.cameraParameters.get('/dolly/Position')).toMatchObject({ value: [1, null, 3], oscType: 'fff', range: null });
     expect(() => parseOscQueryTree([])).toThrow(/root node/);
+  });
+
+  it('reads native face tracking support and VR system poses', () => {
+    const pose = { TYPE: 'ffffff', VALUE: [0, 1.6, 0, 0, 90, 0], ACCESS: 1 };
+    const snapshot = parseOscQueryTree({ CONTENTS: {
+      avatar: { CONTENTS: { avatarfullfacetracking: { TYPE: 'T', VALUE: [true], ACCESS: 1 } } },
+      tracking: { CONTENTS: { vrsystem: { CONTENTS: {
+        head: { CONTENTS: { pose } }, leftwrist: { CONTENTS: { pose: { ...pose, VALUE: [-0.3, 1, 0.2, 0, 0, 0] } } },
+      } } } },
+    } });
+    expect(snapshot.avatarFullFaceTracking).toBe(true);
+    expect([...snapshot.vrSystemParameters.keys()].sort()).toEqual(['/tracking/vrsystem/head/pose', '/tracking/vrsystem/leftwrist/pose']);
+    expect(snapshot.vrSystemParameters.get('/tracking/vrsystem/head/pose')).toEqual({
+      name: 'head/pose', address: '/tracking/vrsystem/head/pose', type: 'Unknown', value: [0, 1.6, 0, 0, 90, 0], writable: false, range: null,
+    });
+    expect(isVrSystemAddress('/tracking/vrsystem/head/pose')).toBe(true);
+    expect(isVrSystemAddress('/tracking/trackers/1/position')).toBe(false);
+    for (const [value, expected] of [[false, false], [0, false], [1, true], ['F', false], ['T', true], ['yes', null]] as const) {
+      expect(parseOscQueryTree({ FULL_PATH: '/avatar/avatarfullfacetracking', TYPE: 'T', VALUE: [value] }).avatarFullFaceTracking)
+        .toBe(expected);
+    }
+    expect(parseOscQueryTree({ CONTENTS: {} })).toMatchObject({ avatarFullFaceTracking: null, vrSystemParameters: new Map() });
   });
 
   it('rejects malformed JSON, invalid roots and failed HTTP requests cleanly', async () => {

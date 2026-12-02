@@ -16,6 +16,8 @@ export function registerResources(server: McpServer, state: VrcState): void {
     ['current-avatar', 'vrchat://avatar/current', 'Current avatar', () => state.getCurrentAvatar()],
     ['avatar-parameters', 'vrchat://avatar/parameters', 'Current avatar parameters', () => state.listParameters()],
     ['camera-state', 'vrchat://camera/state', 'Latest camera and dolly state', () => Object.fromEntries(state.cameraState)],
+    ['vrsystem-tracking', 'vrchat://tracking/vrsystem', 'Latest VR system head and wrist poses',
+      () => Object.fromEntries(state.vrSystemState)],
     ['recent-osc', 'vrchat://osc/recent', 'Recent received OSC messages', () => state.getRecentOsc()],
   ] as const;
   for (const [name, uri, title, read] of resources) {
