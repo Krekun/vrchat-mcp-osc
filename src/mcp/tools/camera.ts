@@ -12,11 +12,22 @@ const toggles = z.strictObject({
   Flying: toggle, TriggerTakesPhotos: toggle, DollyPathsStayVisible: toggle, CameraEars: toggle, ShowFocus: toggle,
   Streaming: toggle, RollWhileFlying: toggle, OrientationIsLandscape: toggle,
 });
-const slider = floatSchema.optional();
+const slider = (description: string) => floatSchema.describe(description).optional();
 const sliders = z.strictObject({
-  Zoom: slider, Exposure: slider, FocalDistance: slider, Aperture: slider, Hue: slider, Saturation: slider,
-  Lightness: slider, LookAtMeXOffset: slider, LookAtMeYOffset: slider, FlySpeed: slider, TurnSpeed: slider,
-  SmoothingStrength: slider, PhotoRate: slider, Duration: slider,
+  Zoom: slider('FOV zoom in degrees (VRChat range 20 to 150, default 45)'),
+  Exposure: slider('Exposure compensation in EV (VRChat range -10 to 4, default 0)'),
+  FocalDistance: slider('Depth-of-field focal distance in meters (VRChat range 0 to 10, default 1.5)'),
+  Aperture: slider('Depth-of-field aperture f-stop (VRChat range 1.4 to 32, default 15)'),
+  Hue: slider('Greenscreen hue in degrees (VRChat range 0 to 360)'),
+  Saturation: slider('Greenscreen saturation percentage (VRChat range 0 to 100, default 100)'),
+  Lightness: slider('Greenscreen lightness percentage (VRChat range 0 to 100)'),
+  LookAtMeXOffset: slider('Look-At-Me horizontal offset (VRChat range -25 to 25)'),
+  LookAtMeYOffset: slider('Look-At-Me vertical offset (VRChat range -25 to 25)'),
+  FlySpeed: slider('Camera fly speed (VRChat range 0.1 to 15, default 3)'),
+  TurnSpeed: slider('Camera turn speed (VRChat range 0.1 to 5)'),
+  SmoothingStrength: slider('Camera movement smoothing strength (VRChat range 0.1 to 10)'),
+  PhotoRate: slider('Dolly photo capture rate (VRChat range 0.1 to 2)'),
+  Duration: slider('Dolly animation duration in seconds (VRChat range 0.1 to 60)'),
 });
 const modeSchema = z.number().int().min(0).max(6).describe('0 Off, 1 Photo, 2 Stream, 3 Emoji, 4 Multilayer, 5 Print, 6 Drone');
 const poseSchema = vectorSchema.extend({ rx: floatSchema, ry: floatSchema, rz: floatSchema });

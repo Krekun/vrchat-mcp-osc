@@ -109,6 +109,7 @@ export class VrcState {
   private confirmedLocalInputs = new Set<string>();
   private localAvatars = new Map<string, LocalAvatar>();
   readonly cameraState = new Map<string, OscValue>();
+  readonly cameraRanges = new Map<string, unknown[] | null>();
   private readonly liveCamera = new Map<string, OscValue>();
   private readonly recent = new Array<RecentOsc>(recentCapacity);
   private recentIndex = 0;
@@ -148,6 +149,7 @@ export class VrcState {
   setOscQueryHttpPort(port: number): void { this.status.oscqueryHttpPort = port; }
 
   setOscQueryPeer(peer: OscQueryPeer | null): Promise<void> {
+    if (!peer || peer.baseUrl !== this.peer?.baseUrl) this.cameraRanges.clear();
     this.peer = peer ?? undefined;
     this.status.oscqueryConnected = Boolean(peer);
     this.status.oscqueryBaseUrl = peer?.baseUrl ?? null;
@@ -309,6 +311,7 @@ export class VrcState {
     this.applyParameters();
     for (const [address, parameter] of snapshot.cameraParameters) {
       if (!this.liveCamera.has(address)) this.cameraState.set(address, parameter.value);
+      this.cameraRanges.set(address, parameter.range);
     }
     this.resolveName();
   }

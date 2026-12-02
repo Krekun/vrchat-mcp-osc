@@ -357,7 +357,7 @@ export function ControlPanel({ app }: { app: App }) {
           limit={pageSize} loading={loading} runTool={runTool} refresh={() => void refresh().catch(() => {})} reloadLocal={reloadLocal}
           setOffset={setOffset} setSearch={value => { setOffset(0); setSearch(value); }}
           setWritableOnly={value => { setOffset(0); setWritableOnly(value); }} />}
-        {tab === 'camera' && <CameraTab camera={state?.camera ?? opened?.camera} runTool={runTool} />}
+        {tab === 'camera' && <CameraTab camera={state?.camera ?? opened?.camera} cameraRanges={state?.cameraRanges ?? opened?.cameraRanges} runTool={runTool} />}
         {tab === 'chatbox' && <ChatboxTab runTool={runTool} directTools={toolsAvailable} />}
         {tab === 'status' && <StatusTab status={data?.status} recent={state?.recentOsc} />}
       </fieldset>

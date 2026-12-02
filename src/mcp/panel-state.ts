@@ -11,7 +11,7 @@ export const panelSnapshotSchema = z.object({
   avatarGeneration: z.number().int().nonnegative(),
   status: z.object({
     oscqueryConnected: z.boolean(), vrcOscPort: z.number(), listenPort: z.number().nullable(),
-    lastReceivedAt: z.string().nullable(), hasLocalProfile: z.boolean(),
+    lastReceivedAt: z.string().nullable(), hasLocalProfile: z.boolean(), chatboxDraftByDefault: z.boolean(),
   }),
   avatar: z.object({
     id: z.string().nullable(), name: z.string().nullable(), parameterCount: z.number(),
@@ -25,6 +25,7 @@ export const panelStateSchema = panelSnapshotSchema.extend({
   })),
   total: z.number(), limit: z.number(), offset: z.number(),
   camera: z.record(z.string(), oscValueSchema).optional(),
+  cameraRanges: z.record(z.string(), z.array(z.unknown()).nullable()).optional(),
   recentOsc: z.array(z.object({ address: z.string(), value: oscValueSchema, receivedAt: z.string() })).optional(),
   localAvatars: z.array(z.object({ id: z.string(), name: z.string(), parameterCount: z.number() })).optional(),
 });
@@ -82,6 +83,7 @@ export function readPanelState(state: VrcState, config: CliConfig, query?: z.out
     status: {
       oscqueryConnected: status.oscqueryConnected, vrcOscPort: status.vrcOscPort, listenPort: status.listenPort,
       lastReceivedAt: status.lastReceivedAt, hasLocalProfile: status.activeUserId !== null,
+      chatboxDraftByDefault: config.chatboxDraftByDefault,
     },
     avatar: {
       ...avatar, id: avatar.id && !privacy.privateText(avatar.id) ? avatar.id : null,
@@ -101,8 +103,12 @@ export function readPanelState(state: VrcState, config: CliConfig, query?: z.out
       ...parameter, value: privacy.osc(parameter.value), range: privacy.range(parameter.range),
       writableConfirmed: state.isParameterWritableConfirmed(parameter.name),
     })),
-    ...(query.includeCamera && { camera: Object.fromEntries(Array.from(state.cameraState)
-      .filter(([address]) => !privacy.sensitive(address)).map(([address, value]) => [address, privacy.osc(value)])) }),
+    ...(query.includeCamera && {
+      camera: Object.fromEntries(Array.from(state.cameraState)
+        .filter(([address]) => !privacy.sensitive(address)).map(([address, value]) => [address, privacy.osc(value)])),
+      cameraRanges: Object.fromEntries(Array.from(state.cameraRanges)
+        .filter(([address]) => !privacy.sensitive(address)).map(([address, range]) => [address, privacy.range(range)])),
+    }),
     ...(query.includeRecentOsc && { recentOsc: state.getRecentOsc().slice(-50).reverse().map(item => ({
       address: privacy.sensitive(item.address) ? '[redacted]' : item.address,
       value: privacy.osc(item.value), receivedAt: item.receivedAt,
