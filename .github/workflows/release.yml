@@ -46,7 +46,7 @@ jobs:
       - run: pnpm run test
       - run: pnpm audit --prod --audit-level=high
       - run: mkdir -p dist-pack && npm pack --pack-destination dist-pack
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: npm-package
           path: dist-pack/*.tgz
